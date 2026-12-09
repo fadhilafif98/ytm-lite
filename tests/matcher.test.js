@@ -695,3 +695,175 @@ test('resolver backs off on HTTP 429 without marking noAtv and resets backoff on
   boot.cache.clearAllCaches();
   assert.equal(boot.resolver.getBackoffRemainingMs(), 0);
 });
+
+test('fail-safe matcher rejects artistless, substring, structural/remix, and extended-duration mismatches', () => {
+  // 1. Artistless target or candidate must be rejected (no minScore=90 bypass)
+  assert.equal(
+    matcher.scoreAtvCandidate(
+      { title: 'Stay', artist: '', durationSec: 200 },
+      { videoId: 'atv_art_001', title: 'Stay', artist: 'Other Artist', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV', durationSec: 200 },
+      0
+    ),
+    -1
+  );
+  assert.equal(
+    matcher.scoreAtvCandidate(
+      { title: 'Stay', artist: 'Rihanna', durationSec: 200 },
+      { videoId: 'atv_art_002', title: 'Stay', artist: '', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV', durationSec: 200 },
+      0
+    ),
+    -1
+  );
+
+  // 2. Substring base title overlap (e.g. Song Part 2 vs Song) must be rejected
+  assert.equal(
+    matcher.scoreAtvCandidate(
+      { title: 'Good Song Part 2', artist: 'Artist A', durationSec: 200 },
+      { videoId: 'atv_sub_001', title: 'Good Song', artist: 'Artist A', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV', durationSec: 200 },
+      0
+    ),
+    -1
+  );
+
+  // 3. Structural qualifiers, 【...】 brackets, distinct remixes, and hyphenated clean tags stay locked
+  assert.equal(
+    matcher.scoreAtvCandidate(
+      { title: 'Anthem (Part 2)', artist: 'Artist A', durationSec: 200 },
+      { videoId: 'atv_prt_001', title: 'Anthem', artist: 'Artist A', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV', durationSec: 200 },
+      0
+    ),
+    -1
+  );
+  assert.equal(
+    matcher.scoreAtvCandidate(
+      { title: 'Idol【English ver.】', artist: 'Artist A', durationSec: 200 },
+      { videoId: 'atv_cjk_001', title: 'Idol', artist: 'Artist A', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV', durationSec: 200 },
+      0
+    ),
+    -1
+  );
+  assert.equal(
+    matcher.scoreAtvCandidate(
+      { title: 'Night (Tiësto Remix)', artist: 'Artist A', durationSec: 200 },
+      { videoId: 'atv_rmx_001', title: 'Night (Club Remix)', artist: 'Artist A', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV', durationSec: 200 },
+      0
+    ),
+    -1
+  );
+  assert.equal(
+    matcher.scoreAtvCandidate(
+      { title: 'Night (English Acoustic ver.)', artist: 'Artist A', durationSec: 200 },
+      { videoId: 'atv_aco_001', title: 'Night (Acoustic)', artist: 'Artist A', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV', durationSec: 200 },
+      0
+    ),
+    -1
+  );
+  assert.equal(
+    matcher.scoreAtvCandidate(
+      { title: 'Track - Clean', artist: 'Artist A', durationSec: 200 },
+      { videoId: 'atv_cln_001', title: 'Track', artist: 'Artist A', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV', durationSec: 200 },
+      0
+    ),
+    -1
+  );
+
+  // 4. Positive duration >45s (e.g. extended/medley ATV) rejected; real artists with TV/Official kept
+  assert.equal(
+    matcher.scoreAtvCandidate(
+      { title: 'Track', artist: 'Artist A', durationSec: 180 },
+      { videoId: 'atv_ext_001', title: 'Track', artist: 'Artist A', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV', durationSec: 250 },
+      0
+    ),
+    -1
+  );
+  assert.equal(matcher.isLikelyLabelChannel('TV Girl'), false);
+  assert.equal(matcher.isLikelyLabelChannel('Official HIGE DANdism'), false);
+  assert.equal(matcher.isLikelyLabelChannel('1theK'), true);
+});
+
+test('resolver refuses pre-flight artistless search, refuses VL partial-alignment index fallback, and clears legacy sessionStorage', async () => {
+  const boot = loadFullBoot();
+  let fetchCalls = 0;
+  boot.resolver.init({
+    originalFetch: async () => {
+      fetchCalls += 1;
+      return { ok: true, json: async () => ({}) };
+    }
+  });
+
+  // 1. Pre-flight refusal for artistless / lowConfidenceAuthor tracks (zero network calls, no noAtv poisoning)
+  const noArtistOk = await boot.resolver.resolveTrack(
+    { videoId: 'omv_noart_1', title: 'Stay', artist: '', lowConfidenceAuthor: true, musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' },
+    'https://music.youtube.com/youtubei/v1/player',
+    {}
+  );
+  assert.equal(noArtistOk, false);
+  assert.equal(fetchCalls, 0);
+  assert.equal(boot.cache.noAtvSet.has('omv_noart_1'), false);
+
+  // 2. Partial-alignment (50% aligned) VL album must NOT blindly pair mismatched remaining tracks by index
+  boot.resolver.pairAndRememberTracks(
+    [
+      { videoId: 'omv_vl_0001', title: 'Song One', artist: 'Artist A', musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' },
+      { videoId: 'omv_vl_0002', title: 'Song Two', artist: 'Artist A', musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' }
+    ],
+    [
+      { videoId: 'atv_vl_0001', title: 'Song One', artist: 'Artist A', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' },
+      { videoId: 'atv_vl_0002', title: 'Totally Different Bonus', artist: 'Artist A', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' }
+    ]
+  );
+  assert.equal(boot.cache.omvToAtvMap.get('omv_vl_0001'), 'atv_vl_0001');
+  assert.equal(boot.cache.omvToAtvMap.has('omv_vl_0002'), false);
+});
+
+test('resolver searchCache recovers cleanly after AbortSignal cancels an in-flight prefetch', async () => {
+  const boot = loadFullBoot();
+  let attempt = 0;
+  boot.resolver.init({
+    originalFetch: (_url, opts) => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Promise((_resolve, reject) => {
+          opts.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          contents: {
+            musicResponsiveListItemRenderer: {
+              flexColumns: [
+                { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Retry Song' }] } } },
+                { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Retry Artist' }] } } }
+              ],
+              playlistItemData: { videoId: 'atv_rty_001' },
+              navigationEndpoint: {
+                watchEndpoint: {
+                  videoId: 'atv_rty_001',
+                  watchEndpointMusicSupportedConfigs: {
+                    watchEndpointMusicConfig: { musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' }
+                  }
+                }
+              }
+            }
+          }
+        })
+      });
+    }
+  });
+
+  const track = { videoId: 'omv_rty_001', title: 'Retry Song', artist: 'Retry Artist', musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' };
+  const c1 = new AbortController();
+  const p1 = boot.resolver.resolveTrack(track, 'https://music.youtube.com/youtubei/v1/player', {}, { signal: c1.signal });
+  c1.abort();
+
+  // Immediately start active resolve for the same omvId while p1 was aborted
+  const ok2 = await boot.resolver.resolveTrack(track, 'https://music.youtube.com/youtubei/v1/player', {});
+  assert.equal(await p1, false);
+  assert.equal(ok2, true);
+  assert.equal(boot.cache.omvToAtvMap.get('omv_rty_001'), 'atv_rty_001');
+});

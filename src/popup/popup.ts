@@ -1,4 +1,8 @@
-import { DEFAULTS, LOCAL_CACHE_KEY, MAX_PERSISTENT_ENTRIES } from '../shared/constants';
+import {
+  DEFAULTS,
+  LOCAL_CACHE_KEY,
+  LEGACY_LOCAL_CACHE_KEYS
+} from '../shared/constants';
 
 (() => {
   const THEME_STORAGE_KEY = 'ytm-lite-color-scheme';
@@ -14,18 +18,13 @@ import { DEFAULTS, LOCAL_CACHE_KEY, MAX_PERSISTENT_ENTRIES } from '../shared/con
   const enabledToggle = mustEl<HTMLInputElement>('enabledToggle');
   const fallbackToggle = mustEl<HTMLInputElement>('fallbackToggle');
   const fallbackRow = mustEl<HTMLElement>('fallbackRow');
+  const stillWatchingToggle = mustEl<HTMLInputElement>('stillWatchingToggle');
   const statusBadge = mustEl<HTMLElement>('statusBadge');
   const statusText = mustEl<HTMLElement>('statusText');
-  const playbackModeMeta = mustEl<HTMLElement>('playbackModeMeta');
   const themeToggleBtn = mustEl<HTMLButtonElement>('themeToggleBtn');
   const colorSchemeMeta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
 
-  const cacheBadge = mustEl<HTMLElement>('cacheBadge');
-  const cacheBadgeText = mustEl<HTMLElement>('cacheBadgeText');
-  const cacheCountEl = mustEl<HTMLElement>('cacheCount');
-  const cachePercentEl = mustEl<HTMLElement>('cachePercent');
-  const cacheProgress = mustEl<HTMLProgressElement>('cacheProgress');
-  const cacheSizeEl = mustEl<HTMLElement>('cacheSize');
+  const cacheSummary = mustEl<HTMLElement>('cacheSummary');
   const clearCacheBtn = mustEl<HTMLButtonElement>('clearCacheBtn');
   const clearCacheLabel = mustEl<HTMLElement>('clearCacheLabel');
   const extVersionEl = document.getElementById('extVersion');
@@ -38,13 +37,12 @@ import { DEFAULTS, LOCAL_CACHE_KEY, MAX_PERSISTENT_ENTRIES } from '../shared/con
     if (saveErrorTimer !== null) {
       clearTimeout(saveErrorTimer);
     }
-    playbackModeMeta.textContent = 'Failed to save';
+    statusText.textContent = 'Save failed';
     saveErrorTimer = setTimeout(() => {
       saveErrorTimer = null;
-      playbackModeMeta.textContent = currentSettings.enabled
-        ? 'Album audio preferred'
-        : 'Standard YouTube Music';
-    }, 2200);
+      const anyActive = currentSettings.enabled || currentSettings.disableStillWatching;
+      statusText.textContent = anyActive ? 'Active' : 'Off';
+    }, 2000);
   }
 
   function formatBytes(bytes: number): string {
@@ -95,57 +93,54 @@ import { DEFAULTS, LOCAL_CACHE_KEY, MAX_PERSISTENT_ENTRIES } from '../shared/con
   function updateUI(settings: YtmLiteSettings): void {
     const isEnabled = Boolean(settings.enabled);
     const hideFallback = Boolean(settings.hideVideoFallback);
-    currentSettings = { enabled: isEnabled, hideVideoFallback: hideFallback };
+    const disableStillWatching = Boolean(settings.disableStillWatching);
+    currentSettings = {
+      enabled: isEnabled,
+      hideVideoFallback: hideFallback,
+      disableStillWatching
+    };
 
     enabledToggle.checked = isEnabled;
     fallbackToggle.checked = hideFallback;
     fallbackToggle.disabled = !isEnabled;
-
     fallbackRow.classList.toggle('is-disabled', !isEnabled);
-    statusBadge.classList.toggle('is-off', !isEnabled);
-    statusText.textContent = isEnabled ? 'Active' : 'Paused';
-    playbackModeMeta.textContent = isEnabled ? 'Album audio preferred' : 'Standard YouTube Music';
+    stillWatchingToggle.checked = disableStillWatching;
+
+    const anyActive = isEnabled || disableStillWatching;
+    statusBadge.classList.toggle('is-off', !anyActive);
+    statusText.textContent = anyActive ? 'Active' : 'Off';
   }
 
   function updateCacheUI(count: number, bytes = 0): void {
     const safeCount = Math.max(0, Number(count) || 0);
-    const clampedCount = Math.min(MAX_PERSISTENT_ENTRIES, safeCount);
-    const ratio = clampedCount / MAX_PERSISTENT_ENTRIES;
-    const pct = safeCount > 0 ? Math.max(1, Math.round(ratio * 100)) : 0;
-
-    cacheCountEl.textContent = `${safeCount.toLocaleString()} / ${MAX_PERSISTENT_ENTRIES.toLocaleString()}`;
-    cachePercentEl.textContent = `${pct}%`;
-    cacheProgress.max = MAX_PERSISTENT_ENTRIES;
-    cacheProgress.value = clampedCount;
-    cacheSizeEl.textContent = `${formatBytes(bytes)} local`;
-
-    const isWarning = ratio >= 0.8;
-    cacheProgress.classList.toggle('is-warning', isWarning);
-
-    if (safeCount === 0) {
-      cacheBadge.dataset.state = 'empty';
-      cacheBadgeText.textContent = 'Empty';
-    } else if (isWarning) {
-      cacheBadge.dataset.state = 'warning';
-      cacheBadgeText.textContent = 'Near limit';
-    } else {
-      cacheBadge.dataset.state = 'active';
-      cacheBadgeText.textContent = 'Healthy';
-    }
-
+    cacheSummary.textContent =
+      safeCount === 0
+        ? 'Cache: 0'
+        : `Cache: ${safeCount.toLocaleString()} (${formatBytes(bytes)})`;
     clearCacheBtn.disabled = safeCount === 0;
   }
 
   async function readCacheStats(): Promise<{ count: number; bytes: number }> {
-    const [storedLocal, bytes] = await Promise.all([
+    const hasGetBytes = typeof chrome.storage.local.getBytesInUse === 'function';
+    const [storedLocal, rawBytes] = await Promise.all([
       chrome.storage.local.get(LOCAL_CACHE_KEY),
-      typeof chrome.storage.local.getBytesInUse === 'function'
-        ? chrome.storage.local.getBytesInUse(LOCAL_CACHE_KEY)
-        : Promise.resolve(0)
+      hasGetBytes ? chrome.storage.local.getBytesInUse(LOCAL_CACHE_KEY) : Promise.resolve(0)
     ]);
     const cacheObj = storedLocal?.[LOCAL_CACHE_KEY];
     const count = cacheObj && typeof cacheObj === 'object' ? Object.keys(cacheObj).length : 0;
-    return { count, bytes: Number(bytes) || 0 };
+    let bytes = Number(rawBytes) || 0;
+    if (!hasGetBytes && count > 0) {
+      try {
+        const serialized = JSON.stringify(cacheObj);
+        bytes =
+          typeof TextEncoder === 'function'
+            ? new TextEncoder().encode(serialized).length
+            : serialized.length;
+      } catch {
+        bytes = 0;
+      }
+    }
+    return { count, bytes };
   }
 
   async function init(): Promise<void> {
@@ -161,11 +156,15 @@ import { DEFAULTS, LOCAL_CACHE_KEY, MAX_PERSISTENT_ENTRIES } from '../shared/con
     try {
       const [storedSync, cacheStats] = await Promise.all([
         chrome.storage.sync.get(DEFAULTS),
-        readCacheStats()
+        readCacheStats(),
+        ...LEGACY_LOCAL_CACHE_KEYS.map((legacyKey) =>
+          chrome.storage.local.remove(legacyKey).catch(() => {})
+        )
       ]);
       updateUI({
         enabled: Boolean(storedSync.enabled),
-        hideVideoFallback: Boolean(storedSync.hideVideoFallback)
+        hideVideoFallback: Boolean(storedSync.hideVideoFallback),
+        disableStillWatching: Boolean(storedSync.disableStillWatching)
       });
       updateCacheUI(cacheStats.count, cacheStats.bytes);
     } catch (err) {
@@ -197,7 +196,7 @@ import { DEFAULTS, LOCAL_CACHE_KEY, MAX_PERSISTENT_ENTRIES } from '../shared/con
       clearCacheLabel.textContent = 'Cleared';
       clearFeedbackTimer = setTimeout(() => {
         clearFeedbackTimer = null;
-        clearCacheLabel.textContent = 'Clear cache';
+        clearCacheLabel.textContent = 'Clear';
       }, 1400);
     } catch (err) {
       console.error('[YTM Lite] Failed to clear cache:', err);
@@ -205,7 +204,7 @@ import { DEFAULTS, LOCAL_CACHE_KEY, MAX_PERSISTENT_ENTRIES } from '../shared/con
       clearCacheLabel.textContent = 'Retry';
       clearFeedbackTimer = setTimeout(() => {
         clearFeedbackTimer = null;
-        clearCacheLabel.textContent = 'Clear cache';
+        clearCacheLabel.textContent = 'Clear';
       }, 1800);
     }
   });
@@ -214,7 +213,8 @@ import { DEFAULTS, LOCAL_CACHE_KEY, MAX_PERSISTENT_ENTRIES } from '../shared/con
     const prev = { ...currentSettings };
     const next: YtmLiteSettings = {
       enabled: enabledToggle.checked,
-      hideVideoFallback: fallbackToggle.checked
+      hideVideoFallback: fallbackToggle.checked,
+      disableStillWatching: stillWatchingToggle.checked
     };
     updateUI(next);
     try {
@@ -230,13 +230,31 @@ import { DEFAULTS, LOCAL_CACHE_KEY, MAX_PERSISTENT_ENTRIES } from '../shared/con
     const prev = { ...currentSettings };
     const next: YtmLiteSettings = {
       enabled: enabledToggle.checked,
-      hideVideoFallback: fallbackToggle.checked
+      hideVideoFallback: fallbackToggle.checked,
+      disableStillWatching: stillWatchingToggle.checked
     };
     updateUI(next);
     try {
       await chrome.storage.sync.set({ hideVideoFallback: next.hideVideoFallback });
     } catch (err) {
       console.error('[YTM Lite] Failed to save fallback state:', err);
+      updateUI(prev);
+      showSaveError();
+    }
+  });
+
+  stillWatchingToggle.addEventListener('change', async () => {
+    const prev = { ...currentSettings };
+    const next: YtmLiteSettings = {
+      enabled: enabledToggle.checked,
+      hideVideoFallback: fallbackToggle.checked,
+      disableStillWatching: stillWatchingToggle.checked
+    };
+    updateUI(next);
+    try {
+      await chrome.storage.sync.set({ disableStillWatching: next.disableStillWatching });
+    } catch (err) {
+      console.error('[YTM Lite] Failed to save still-watching state:', err);
       updateUI(prev);
       showSaveError();
     }
@@ -254,14 +272,20 @@ import { DEFAULTS, LOCAL_CACHE_KEY, MAX_PERSISTENT_ENTRIES } from '../shared/con
         return;
       }
 
-      if (areaName === 'sync' && (changes.enabled || changes.hideVideoFallback)) {
+      if (
+        areaName === 'sync' &&
+        (changes.enabled || changes.hideVideoFallback || changes.disableStillWatching)
+      ) {
         updateUI({
           enabled: changes.enabled
             ? Boolean(changes.enabled.newValue ?? DEFAULTS.enabled)
             : currentSettings.enabled,
           hideVideoFallback: changes.hideVideoFallback
             ? Boolean(changes.hideVideoFallback.newValue ?? DEFAULTS.hideVideoFallback)
-            : currentSettings.hideVideoFallback
+            : currentSettings.hideVideoFallback,
+          disableStillWatching: changes.disableStillWatching
+            ? Boolean(changes.disableStillWatching.newValue ?? DEFAULTS.disableStillWatching)
+            : currentSettings.disableStillWatching
         });
       }
     });

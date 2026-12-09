@@ -145,6 +145,7 @@ interface ParsedTitleParts {
 type YtmLiteSettings = {
   enabled: boolean;
   hideVideoFallback: boolean;
+  disableStillWatching: boolean;
 };
 
 interface PersistentCacheEntry {
@@ -204,6 +205,7 @@ interface Window {
   __ytmLiteInjected?: boolean;
   __ytmLiteContentLoaded?: boolean;
   ytcfg?: YtmCfg;
+  _lact?: number;
 }
 
 interface XMLHttpRequest {

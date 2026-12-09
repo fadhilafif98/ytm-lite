@@ -270,10 +270,16 @@ test('content.js validates untrusted ytm-lite-cache-put events and prunes expire
   };
 
   const env = await loadContentEnv({
-    initialLocal: { ytmLiteCacheV2: initialCache }
+    initialLocal: {
+      ytmLiteCacheV1: { omv_old_v1: { a: 'atv_old_v1', u: '', t: now } },
+      ytmLiteCacheV2: { omv_old_v2: { a: 'atv_old_v2', u: '', t: now } },
+      ytmLiteCacheV3: initialCache
+    }
   });
 
   try {
+    assert.equal('ytmLiteCacheV1' in env.getLocalStore(), false, 'legacy V1 cache must be removed on init');
+    assert.equal('ytmLiteCacheV2' in env.getLocalStore(), false, 'legacy V2 cache must be removed on init');
     // Hydration broadcast should include only valid, non-expired entry
     const hydrate = env.dispatched.find((e) => e.type === 'ytm-lite-cache-hydrate');
     assert.ok(hydrate);
@@ -306,7 +312,7 @@ test('content.js validates untrusted ytm-lite-cache-put events and prunes expire
     // Wait for 500ms cache flush debounce
     await new Promise((r) => setTimeout(r, 560));
 
-    const persisted = env.getLocalStore().ytmLiteCacheV2;
+    const persisted = env.getLocalStore().ytmLiteCacheV3;
     assert.equal(Object.getPrototypeOf(persisted), null, 'persisted cache must use null prototype');
     assert.equal(Object.hasOwn(persisted, 'constructor'), false);
     assert.equal(Object.hasOwn(persisted, 'short'), false);
@@ -328,7 +334,7 @@ test('content.js evicts oldest entries when cache exceeds 2500 limit', async () 
   }
 
   const env = await loadContentEnv({
-    initialLocal: { ytmLiteCacheV2: initialCache }
+    initialLocal: { ytmLiteCacheV3: initialCache }
   });
 
   try {
@@ -349,7 +355,7 @@ test('content.js merges cross-tab storage.onChanged additions and broadcasts cac
   const now = Date.now();
   const env = await loadContentEnv({
     initialLocal: {
-      ytmLiteCacheV2: {
+      ytmLiteCacheV3: {
         omv_tab1_01: { a: 'atv_tab1_01', u: '', t: now }
       }
     }
@@ -361,7 +367,7 @@ test('content.js merges cross-tab storage.onChanged additions and broadcasts cac
     // Simulate another tab writing an additional mapping
     env.emitStorageChange(
       {
-        ytmLiteCacheV2: {
+        ytmLiteCacheV3: {
           newValue: {
             omv_tab1_01: { a: 'atv_tab1_01', u: '', t: now },
             omv_tab2_02: {
@@ -387,7 +393,7 @@ test('content.js merges cross-tab storage.onChanged additions and broadcasts cac
     ]);
 
     // Simulate clearing cache from popup
-    env.emitStorageChange({ ytmLiteCacheV2: { newValue: undefined } }, 'local');
+    env.emitStorageChange({ ytmLiteCacheV3: { newValue: undefined } }, 'local');
     const clearEvents = env.dispatched.filter((e) => e.type === 'ytm-lite-cache-clear');
     assert.equal(clearEvents.length, 1);
   } finally {
@@ -748,6 +754,166 @@ test('content.js blocks stale previous-track cover after swap-pending ends and c
     env.doc.dispatchEvent({ type: 'click', isTrusted: true, target: videoBtn });
     assert.equal(playerEl.hasAttribute('data-ytm-lite-atv'), false);
     assert.equal(styleProps.has('--ytmusic-player-aspect-ratio'), false);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('content.ts auto-dismisses ytmusic-you-there-renderer only when disableStillWatching is true', async () => {
+  let stillWatchingClicks = 0;
+  let unrelatedDialogClicks = 0;
+
+  const stillWatchingBtn = {
+    click() {
+      stillWatchingClicks += 1;
+    }
+  };
+  const unrelatedBtn = {
+    click() {
+      unrelatedDialogClicks += 1;
+    }
+  };
+
+  const youThereEl = makeElement('ytmusic-you-there-renderer', {
+    children: {
+      'button, yt-button-renderer button, yt-button-renderer, [role="button"]': stillWatchingBtn
+    }
+  });
+
+  const popupContainer = makeElement('ytmusic-popup-container');
+
+  const env = await loadContentEnv({
+    initialSync: { enabled: false, hideVideoFallback: true, disableStillWatching: true },
+    selectors: {
+      'ytmusic-popup-container': popupContainer,
+      'ytmusic-you-there-renderer': youThereEl,
+      'yt-confirm-dialog-renderer': makeElement('yt-confirm-dialog-renderer', {
+        children: { button: unrelatedBtn }
+      })
+    }
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(stillWatchingClicks, 1, 'should auto-click ytmusic-you-there-renderer when enabled');
+    assert.equal(unrelatedDialogClicks, 0, 'must never click unrelated yt-confirm-dialog-renderer');
+
+    // Disable setting via storage change -> subsequent mutations do not click
+    env.emitStorageChange({ disableStillWatching: { newValue: false } }, 'sync');
+    const popupObs = env.observers.find((o) => o._target === popupContainer);
+    if (popupObs) popupObs.trigger();
+    assert.equal(stillWatchingClicks, 1, 'must not click when disableStillWatching is false');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('content.js shows video when noAtv is true and song-button is unavailable', async () => {
+  const toggleEl = makeElement('ytmusic-av-toggle', {
+    attrs: { 'playback-mode': 'OMV_PREFERRED', 'toggle-disabled': '' }
+  });
+  const playerEl = makeElement('ytmusic-player', {
+    attrs: { 'video-mode': '', 'playback-mode': 'OMV_PREFERRED' }
+  });
+
+  const env = await loadContentEnv({
+    locationSearch: '?v=vid_no_atv1',
+    selectors: {
+      'ytmusic-av-toggle': toggleEl,
+      'ytmusic-player': playerEl
+    }
+  });
+
+  try {
+    env.win.dispatchEvent({
+      type: 'ytm-lite-swap-state',
+      detail: { pending: false, videoId: 'vid_no_atv1', isAtv: false, noAtv: true }
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(env.classSet.has('ytm-lite-hide-video'), false, 'video must stay visible when no ATV exists');
+    assert.equal(env.classSet.has('ytm-lite-swap-pending'), false);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('content.js replaces stale previous-song googleusercontent cover on video-only track', async () => {
+  const songBtn = makeElement('button');
+  const toggleEl = makeElement('ytmusic-av-toggle', {
+    attrs: { 'playback-mode': 'OMV_PREFERRED' },
+    children: { '.song-button': songBtn }
+  });
+  const playerEl = makeElement('ytmusic-player', {
+    attrs: { 'video-mode': '' }
+  });
+  const songImg = makeElement('img', {
+    attrs: { src: 'https://lh3.googleusercontent.com/trackA=w544-h544-l90-rj' }
+  });
+  const barImg = makeElement('img', {
+    attrs: { src: 'https://lh3.googleusercontent.com/trackA=w120-h120-l90-rj' }
+  });
+
+  const env = await loadContentEnv({
+    locationSearch: '?v=omv_trka_01',
+    selectors: {
+      'ytmusic-av-toggle': toggleEl,
+      'ytmusic-player': playerEl,
+      'ytmusic-player #song-image img': songImg,
+      'ytmusic-player-bar img.image': barImg
+    }
+  });
+
+  try {
+    // 1. Switch to Track B (video-only) while songImg still holds Track A's cover
+    env.win.dispatchEvent({
+      type: 'ytm-lite-swap-state',
+      detail: { pending: true, videoId: 'omv_trkb_02' }
+    });
+    assert.equal(songImg.getAttribute('data-ytm-lite-stale-cover'), '1');
+
+    // 2. Bar img updates to Track B's ytimg thumbnail and swap-pending ends
+    barImg.setAttribute('src', 'https://i.ytimg.com/vi/omv_trkb_02/hqdefault.jpg');
+    env.win.dispatchEvent({
+      type: 'ytm-lite-swap-state',
+      detail: { pending: false, videoId: 'omv_trkb_02', isAtv: false }
+    });
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(
+      songImg.getAttribute('src'),
+      'https://i.ytimg.com/vi/omv_trkb_02/hqdefault.jpg',
+      'stale Track A cover must be replaced by Track B thumbnail'
+    );
+    assert.equal(songImg.getAttribute('data-ytm-lite-stale-cover'), null);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('content.js disconnects rootObserver once all targets connect and re-attaches on navigation', async () => {
+  const toggleEl = makeElement('ytmusic-av-toggle');
+  const playerEl = makeElement('ytmusic-player');
+  const videoEl = makeElement('video');
+  const barImg = makeElement('img');
+
+  const env = await loadContentEnv({
+    selectors: {
+      'ytmusic-av-toggle': toggleEl,
+      'ytmusic-player': playerEl,
+      'ytmusic-player video': videoEl,
+      'ytmusic-player-bar img.image': barImg
+    }
+  });
+
+  try {
+    const rootObs = env.observers.find((o) => o._target === env.doc.body);
+    assert.equal(rootObs, undefined, 'rootObserver should not stay attached when all targets are already connected');
+
+    // Simulate video element disconnecting on navigation
+    videoEl.isConnected = false;
+    env.win.dispatchEvent({ type: 'yt-navigate-finish' });
+    const reattachedRootObs = env.observers.find((o) => o._target === env.doc.body && !o.disconnected);
+    assert.ok(reattachedRootObs, 'rootObserver should re-attach when a target disconnects');
   } finally {
     env.cleanup();
   }

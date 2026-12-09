@@ -1002,3 +1002,96 @@ test('inject.js keeps /browse non-blocking, prefetches Track 3 when advancing to
     for (const t of timers) clearTimeout(t);
   }
 });
+
+test('inject.ts strips youThereRenderer from /player when disableStillWatching is true and refreshes _lact', async () => {
+  const playerPayload = () => ({
+    videoDetails: { videoId: 'atv_sw_0001', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' },
+    messages: [
+      { youThereRenderer: { configData: { lactThreshold: 1800000 } } },
+      { mealbarPromoRenderer: { messageTexts: [] } }
+    ]
+  });
+
+  const env = loadInjectEnv({
+    fetchImpl: async () =>
+      new Response(JSON.stringify(playerPayload()), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+  });
+
+  try {
+    // 1. Default (disableStillWatching: false): youThereRenderer is preserved
+    const resOff = await env.win.fetch('https://music.youtube.com/youtubei/v1/player', {
+      method: 'POST',
+      body: JSON.stringify({ videoId: 'atv_sw_0001', context: {} })
+    });
+    const jsonOff = await resOff.json();
+    assert.equal(jsonOff.messages.length, 2);
+    assert.ok('youThereRenderer' in jsonOff.messages[0]);
+
+    // 2. Enable disableStillWatching while enabled: true -> strips youThereRenderer & sets _lact
+    env.win.dispatchEvent({
+      type: 'ytm-lite-settings',
+      detail: { enabled: true, disableStillWatching: true }
+    });
+    assert.equal(typeof env.win._lact, 'number');
+
+    const resOn = await env.win.fetch('https://music.youtube.com/youtubei/v1/player', {
+      method: 'POST',
+      body: JSON.stringify({ videoId: 'atv_sw_0001', context: {} })
+    });
+    const jsonOn = await resOn.json();
+    assert.equal(jsonOn.messages.length, 1);
+    assert.ok('mealbarPromoRenderer' in jsonOn.messages[0]);
+
+    // 3. Even when enabled: false, disableStillWatching: true still strips youThereRenderer
+    env.win.dispatchEvent({
+      type: 'ytm-lite-settings',
+      detail: { enabled: false, disableStillWatching: true }
+    });
+    const resIndependent = await env.win.fetch('https://music.youtube.com/youtubei/v1/player', {
+      method: 'POST',
+      body: JSON.stringify({ videoId: 'atv_sw_0001', context: {} })
+    });
+    const jsonIndependent = await resIndependent.json();
+    assert.equal(jsonIndependent.messages.length, 1);
+    assert.ok('mealbarPromoRenderer' in jsonIndependent.messages[0]);
+  } finally {
+    env.win.dispatchEvent({
+      type: 'ytm-lite-settings',
+      detail: { enabled: false, disableStillWatching: false }
+    });
+  }
+});
+
+test('inject.js emits noAtv: true on unresolvable cold /player track', async () => {
+  const env = loadInjectEnv({
+    fetchImpl: async (input) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.includes('/youtubei/v1/player')) {
+        return new env.FakeResponse({
+          videoDetails: {
+            videoId: 'vid_no_atv1',
+            title: 'Random Video',
+            author: '',
+            lengthSeconds: '180',
+            musicVideoType: 'MUSIC_VIDEO_TYPE_UGC'
+          }
+        });
+      }
+      return new env.FakeResponse({});
+    }
+  });
+
+  await env.win.fetch('https://music.youtube.com/youtubei/v1/player', {
+    method: 'POST',
+    body: JSON.stringify({ videoId: 'vid_no_atv1', context: {} })
+  });
+
+  const swaps = env.dispatched.filter((e) => e.type === 'ytm-lite-swap-state');
+  const last = swaps[swaps.length - 1];
+  assert.equal(last.detail.pending, false);
+  assert.equal(last.detail.videoId, 'vid_no_atv1');
+  assert.equal(last.detail.noAtv, true);
+});

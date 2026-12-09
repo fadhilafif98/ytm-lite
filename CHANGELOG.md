@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-09
+
+### Added
+
+- Added **Disable "Still watching?"** toggle (`disableStillWatching` in `chrome.storage.sync`) to strip `youThereRenderer` from `/player` payloads, refresh `_lact`, and auto-dismiss `ytmusic-you-there-renderer` prompts.
+- Modularized `MAIN`-world content logic into `src/content/dom-sync.ts`, `src/content/payload-rewriter.ts`, and `src/content/prefetch.ts`, and added `tests/popup.test.js` covering popup cache/storage behavior and toggle independence.
+
+### Changed
+
+- Streamlined the extension popup layout (`public/popup/popup.html`, `public/popup/popup.css`, `src/popup/popup.ts`) with a compact header, inline cache summary/clear controls, and Firefox `getBytesInUse` fallback.
+- Bumped persistent and session cache schemas (`ytmLiteCacheV3`, `ytm_lite_omv_to_atv_v6`, `ytm_lite_thumbs_v3`, `ytm_lite_no_atv_v2`) with legacy key cleanup and shared thumbnail/attribute helpers in `src/shared/constants.ts`.
+- Updated Firefox `strict_min_version` to `140.0` (Android `142.0`).
+
 ## [1.1.1] - 2026-11-28
 
 ### Added
@@ -55,5 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional *Hide video fallback* mode displaying square cover art when no official audio track exists (preserves ads and respects manual Video toggle clicks).
 - Adaptive Light/Dark popup UI with feature toggles, cache usage indicator, and one-click cache clear.
 
+[1.2.0]: https://github.com/fadhilafif98/ytm-lite/compare/v1.1.1...v1.2.0
+[1.1.1]: https://github.com/fadhilafif98/ytm-lite/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/fadhilafif98/ytm-lite/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/fadhilafif98/ytm-lite/releases/tag/v1.0.0

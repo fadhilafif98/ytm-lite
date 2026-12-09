@@ -109,8 +109,9 @@ ytmusic-player[data-ytm-lite-atv="1"]:not([is-advertisement-playing]) #song-imag
   transition: opacity 150ms ease;
 }
 
-/* Prevent 16:9 MV frame blip at 0:00 while ATV swap is still resolving */
-html.ytm-lite-swap-pending ytmusic-player:not([is-advertisement-playing]) #song-image img:not([src*="googleusercontent.com"]) {
+/* Prevent 16:9 MV frame blip at 0:00 or stale previous-song cover while ATV swap is still resolving */
+html.ytm-lite-swap-pending ytmusic-player:not([is-advertisement-playing]) #song-image img:not([src*="googleusercontent.com"]),
+html.ytm-lite-swap-pending ytmusic-player:not([is-advertisement-playing]) #song-image img[data-ytm-lite-stale-cover="1"] {
   opacity: 0 !important;
   visibility: hidden !important;
 }

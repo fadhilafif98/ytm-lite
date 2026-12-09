@@ -17,7 +17,7 @@ YTM Lite only communicates with `https://music.youtube.com` directly from your b
 
 | Permission / Scope | Purpose |
 | --- | --- |
-| `storage` (`chrome.storage.sync`) | Saves your two toggle settings (*Don't play music videos* and *Hide video fallback*) and syncs them across your signed-in Chrome profile devices when Chrome Sync is enabled. |
+| `storage` (`chrome.storage.sync`) | Saves your toggle settings (*Don't play music videos*, *Hide video fallback*, and *Disable "Still watching?"*) and syncs them across your signed-in Chrome profile devices when Chrome Sync is enabled. |
 | `storage` (`chrome.storage.local`) | Caches up to 2,500 resolved song ID mappings and album cover URLs locally on your device for 30 days to enable instant swaps. You can clear this cache at any time from the extension popup. |
 | `https://music.youtube.com/*` | Runs the audio-track resolver and optional cover-art stylesheet exclusively on YouTube Music. |
 

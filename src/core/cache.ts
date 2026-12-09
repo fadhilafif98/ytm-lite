@@ -1,21 +1,68 @@
 import {
   ENABLED_STORAGE_KEY,
+  DISABLE_STILL_WATCHING_STORAGE_KEY,
+  SESSION_CACHE_KEYS,
   MAX_PERSISTENT_ENTRIES as MAX_MEMORY_ENTRIES,
   isSafeVideoId as isValidVideoId,
-  isAllowedThumbUrl
+  isAllowedThumbUrl,
+  isGoogleThumbUrl,
+  upgradeSquareThumbUrl
 } from '../shared/constants';
 import { isResolvableNonAtvType } from './matcher';
 
-const STORAGE_KEY = 'ytm_lite_omv_to_atv_v5';
-  const LEGACY_STORAGE_KEY = 'ytm_lite_omv_to_atv_v4';
-  const THUMB_STORAGE_KEY = 'ytm_lite_thumbs_v2';
-  const NO_ATV_STORAGE_KEY = 'ytm_lite_no_atv_v1';
+const STORAGE_KEY = SESSION_CACHE_KEYS.OMV_TO_ATV;
+  const THUMB_STORAGE_KEY = SESSION_CACHE_KEYS.THUMBS;
+  const NO_ATV_STORAGE_KEY = SESSION_CACHE_KEYS.NO_ATV;
   const MAX_SESSION_ENTRIES = 800;
+const SESSION_SAVE_DEBOUNCE_MS = 250;
+let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let sessionSavePending = false;
+let sessionNoAtvOnly = true;
+
+function flushSessionCacheNow(): void {
+  if (sessionSaveTimer !== null) {
+    clearTimeout(sessionSaveTimer);
+    sessionSaveTimer = null;
+  }
+  if (!sessionSavePending) return;
+  const noAtvOnly = sessionNoAtvOnly;
+  sessionSavePending = false;
+  sessionNoAtvOnly = true;
+  if (noAtvOnly) {
+    saveNoAtvSessionCache();
+  } else {
+    saveSessionCache();
+  }
+}
+
+function scheduleSessionSave(noAtvOnly = false): void {
+  sessionSavePending = true;
+  if (!noAtvOnly) {
+    sessionNoAtvOnly = false;
+  }
+  if (sessionSaveTimer !== null) return;
+  if (typeof setTimeout !== 'function') {
+    flushSessionCacheNow();
+    return;
+  }
+  sessionSaveTimer = setTimeout(() => {
+    sessionSaveTimer = null;
+    flushSessionCacheNow();
+  }, SESSION_SAVE_DEBOUNCE_MS);
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', flushSessionCacheNow);
+}
 
   let enabled = true;
+  let disableStillWatching = false;
   try {
     if (sessionStorage.getItem(ENABLED_STORAGE_KEY) === '0') {
       enabled = false;
+    }
+    if (sessionStorage.getItem(DISABLE_STILL_WATCHING_STORAGE_KEY) === '1') {
+      disableStillWatching = true;
     }
   } catch {
     // Ignore storage errors
@@ -60,12 +107,12 @@ const STORAGE_KEY = 'ytm_lite_omv_to_atv_v5';
     const last = result[result.length - 1];
     if (
       last?.url &&
-      /^https:\/\/([a-z0-9-]+\.)*googleusercontent\.com\//i.test(last.url) &&
+      isGoogleThumbUrl(last.url) &&
       /w\d+-h\d+/.test(last.url) &&
       (last.width || 0) < 544
     ) {
       result.push({
-        url: last.url.replace(/w\d+-h\d+/, 'w544-h544'),
+        url: upgradeSquareThumbUrl(last.url),
         width: 544,
         height: 544
       });
@@ -80,7 +127,9 @@ const STORAGE_KEY = 'ytm_lite_omv_to_atv_v5';
 
   function loadSessionCache(): void {
     try {
-      sessionStorage.removeItem(LEGACY_STORAGE_KEY);
+      for (const legacyKey of SESSION_CACHE_KEYS.LEGACY) {
+        sessionStorage.removeItem(legacyKey);
+      }
       const raw = sessionStorage.getItem(STORAGE_KEY);
       if (raw) {
         const entries: unknown = JSON.parse(raw);
@@ -204,7 +253,7 @@ const STORAGE_KEY = 'ytm_lite_omv_to_atv_v5';
       trimMap(omvToAtvMap);
       trimMap(atvToOmvMap);
       trimMap(videoThumbMap);
-      saveSessionCache();
+      scheduleSessionSave(false);
       if (persist) {
         persistMappingToExtension(
           omvId,
@@ -258,7 +307,7 @@ const STORAGE_KEY = 'ytm_lite_omv_to_atv_v5';
       }
     }
     if (noAtvChanged) {
-      saveNoAtvSessionCache();
+      scheduleSessionSave(true);
     }
     trimMap(knownOmvMeta);
     trimSet(knownAtvSet);
@@ -268,7 +317,7 @@ const STORAGE_KEY = 'ytm_lite_omv_to_atv_v5';
     if (!omvId || noAtvSet.has(omvId)) return;
     noAtvSet.add(omvId);
     trimSet(noAtvSet);
-    saveNoAtvSessionCache();
+    scheduleSessionSave(true);
   }
 
   function markPlayerRequest(videoId: string, origOmvId = ''): void {
@@ -306,6 +355,12 @@ const STORAGE_KEY = 'ytm_lite_omv_to_atv_v5';
   }
 
   function clearAllCaches(): void {
+    if (sessionSaveTimer !== null) {
+      clearTimeout(sessionSaveTimer);
+      sessionSaveTimer = null;
+    }
+    sessionSavePending = false;
+    sessionNoAtvOnly = true;
     omvToAtvMap.clear();
     atvToOmvMap.clear();
     videoThumbMap.clear();
@@ -352,12 +407,16 @@ const STORAGE_KEY = 'ytm_lite_omv_to_atv_v5';
       trimMap(omvToAtvMap);
       trimMap(atvToOmvMap);
       trimMap(videoThumbMap);
-      saveSessionCache();
+      scheduleSessionSave(false);
     }
   }
 
   function isEnabled(): boolean {
     return enabled;
+  }
+
+  function isDisableStillWatchingEnabled(): boolean {
+    return disableStillWatching;
   }
 
   if (!window.__ytmLiteInjected) {
@@ -369,6 +428,17 @@ const STORAGE_KEY = 'ytm_lite_omv_to_atv_v5';
         enabled = customEvent.detail.enabled;
         try {
           sessionStorage.setItem(ENABLED_STORAGE_KEY, enabled ? '1' : '0');
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      if (customEvent?.detail && typeof customEvent.detail.disableStillWatching === 'boolean') {
+        disableStillWatching = customEvent.detail.disableStillWatching;
+        try {
+          sessionStorage.setItem(
+            DISABLE_STILL_WATCHING_STORAGE_KEY,
+            disableStillWatching ? '1' : '0'
+          );
         } catch {
           // Ignore storage errors
         }
@@ -394,6 +464,7 @@ const STORAGE_KEY = 'ytm_lite_omv_to_atv_v5';
 
   export {
     isEnabled,
+    isDisableStillWatchingEnabled,
     omvToAtvMap,
     atvToOmvMap,
     videoThumbMap,

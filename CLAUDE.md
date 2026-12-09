@@ -25,9 +25,12 @@ Load `dist/` (not the repository root) in `chrome://extensions` via **Load unpac
 - `src/core/cache.ts` — In-memory + `sessionStorage` mapping cache with cross-tab hydration
 - `src/core/resolver.ts` — 3-stage on-demand `ATV` resolver (songs-filtered search, unfiltered search, artist catalog `/browse`), HTTP 429/5xx backoff, and `VLOLAK5uy_` album pairing
 - `src/content/inject.ts` — `MAIN`-world `fetch`, `XMLHttpRequest`, and `ytcfg.YTMUSIC_INITIAL_DATA` interceptor
+- `src/content/dom-sync.ts` — `MAIN`-world player aspect-ratio lock, square cover-art sync, and `MediaSession` updates
+- `src/content/payload-rewriter.ts` — `/player` and `/next` payload `ATV` rewriter and `youThereRenderer` stripper
+- `src/content/prefetch.ts` — Queue, hover, and `pointerdown` background `ATV` prefetcher
 - `src/content/content.ts` — `ISOLATED`-world bridge between `chrome.storage` and `MAIN` world, native `.song-button` fallback, and fallback cover sync
 - `src/popup/` — Popup controller (`popup.ts`) and synchronous anti-FOUC theme hydration (`theme-init.ts`)
-- `tests/` — `node:test` suites (`matcher.test.js`, `inject.test.js`, `content.test.js`)
+- `tests/` — `node:test` suites (`matcher.test.js`, `inject.test.js`, `content.test.js`, `popup.test.js`)
 
 ## Architecture & Module System
 
@@ -41,9 +44,9 @@ Load `dist/` (not the repository root) in `chrome://extensions` via **Load unpac
 
 Bump the key version suffix whenever changing a persisted schema, and clean up the previous legacy key on startup:
 
-- `chrome.storage.sync`: `enabled`, `hideVideoFallback`
-- `chrome.storage.local`: `ytmLiteCacheV2` (30-day TTL, max 2,500 entries; cleans up legacy `ytmLiteCacheV1`)
-- `sessionStorage` (`music.youtube.com`): `ytm_lite_omv_to_atv_v5` (cleans up `v4`), `ytm_lite_thumbs_v2`, `ytm_lite_no_atv_v1`, `ytm_lite_enabled_v1`
+- `chrome.storage.sync`: `enabled`, `hideVideoFallback`, `disableStillWatching`
+- `chrome.storage.local`: `ytmLiteCacheV3` (30-day TTL, max 2,500 entries; cleans up legacy `ytmLiteCacheV1` and `ytmLiteCacheV2`)
+- `sessionStorage` (`music.youtube.com`): `ytm_lite_omv_to_atv_v6` (cleans up `v4`/`v5`), `ytm_lite_thumbs_v3` (cleans up `v2`), `ytm_lite_no_atv_v2` (cleans up `v1`), `ytm_lite_enabled_v1`, `ytm_lite_disable_still_watching_v1`
 - `localStorage` (popup): `ytm-lite-color-scheme`; (`music.youtube.com` optional): `ytmLiteDebug`
 
 ## Critical Invariants & Pitfalls

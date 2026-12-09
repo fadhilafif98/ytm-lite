@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const srcDir = path.join(rootDir, 'src');
 const distDir = path.join(rootDir, 'dist');
+const firefoxDistDir = path.join(rootDir, 'dist-firefox');
 const testsDir = path.join(rootDir, 'tests');
 const tscBin = path.join(rootDir, 'node_modules', 'typescript', 'bin', 'tsc');
 
@@ -171,31 +172,48 @@ if (distManifest.action?.default_popup) {
   pass(`Popup HTML CSP & assets OK (${refs.length} refs)`);
 }
 
-// Check compiled JS for forbidden MV3 CSP patterns & syntax
-const distJsFiles = walkFiles(distDir, /\.js$/);
-for (const f of distJsFiles) {
-  const code = fs.readFileSync(f, 'utf8');
-  if (/\beval\s*\(|new\s+Function\s*\(|\binnerHTML\s*=/.test(code)) {
-    fail(`Unsafe CSP/XSS pattern (eval/new Function/innerHTML) in ${path.relative(rootDir, f)}`);
+// Check compiled JS, HTML, CSS & manifest assets across both dist/ and dist-firefox/
+for (const targetDir of [distDir, firefoxDistDir]) {
+  const targetLabel = path.basename(targetDir);
+  const targetManifest = JSON.parse(fs.readFileSync(path.join(targetDir, 'manifest.json'), 'utf8'));
+  const targetRefs = [
+    targetManifest.action?.default_popup,
+    ...Object.values(targetManifest.icons || {}),
+    ...Object.values(targetManifest.action?.default_icon || {}),
+    ...(targetManifest.content_scripts || []).flatMap((cs) => [...(cs.js || []), ...(cs.css || [])])
+  ].filter(Boolean);
+  for (const rel of targetRefs) {
+    if (!fs.existsSync(path.join(targetDir, rel))) {
+      fail(`Missing ${targetLabel} manifest asset: ${rel}`);
+    }
   }
-  execFileSync(process.execPath, ['--check', f], { stdio: 'inherit' });
+  const targetJsFiles = walkFiles(targetDir, /\.js$/);
+  for (const f of targetJsFiles) {
+    const code = fs.readFileSync(f, 'utf8');
+    if (/\beval\s*\(|new\s+Function\s*\(|\binnerHTML\s*=/.test(code)) {
+      fail(`Unsafe CSP/XSS pattern (eval/new Function/innerHTML) in ${path.relative(rootDir, f)}`);
+    }
+    execFileSync(process.execPath, ['--check', f], { stdio: 'inherit' });
+  }
+  const targetCssFiles = walkFiles(targetDir, /\.css$/);
+  const unsupportedCssRe = /\blight-dark\s*\(|@starting-style\b|\bfield-sizing\s*:/i;
+  for (const f of targetCssFiles) {
+    const css = fs.readFileSync(f, 'utf8');
+    const match = css.match(unsupportedCssRe);
+    if (match) {
+      fail(`Chrome >111 CSS feature "${match[0]}" found in ${path.relative(rootDir, f)}`);
+    }
+  }
 }
+const distJsFiles = walkFiles(distDir, /\.js$/);
 const testJsFiles = walkFiles(testsDir, /\.js$/);
 for (const f of [...testJsFiles, path.join(rootDir, 'scripts', 'build.mjs'), path.join(rootDir, 'scripts', 'qa.mjs')]) {
   execFileSync(process.execPath, ['--check', f], { stdio: 'inherit' });
 }
-pass(`JS syntax & CSP safety check (${distJsFiles.length} dist, ${testJsFiles.length} test files)`);
+pass(`JS syntax & CSP safety check (${distJsFiles.length} dist + dist-firefox, ${testJsFiles.length} test files)`);
 
-// Check CSS for Chrome >111-only features + Content CSS UX invariants
+// Check Content CSS UX invariants
 const distCssFiles = walkFiles(distDir, /\.css$/);
-const unsupportedCssRe = /\blight-dark\s*\(|@starting-style\b|\bfield-sizing\s*:/i;
-for (const f of distCssFiles) {
-  const css = fs.readFileSync(f, 'utf8');
-  const match = css.match(unsupportedCssRe);
-  if (match) {
-    fail(`Chrome >111 CSS feature "${match[0]}" found in ${path.relative(rootDir, f)}`);
-  }
-}
 const contentCss = fs.readFileSync(path.join(distDir, 'styles', 'content.css'), 'utf8');
 if (/ytmusic-player(?:\[video-mode\])?\[player-ui-state="PLAYER_PAGE_OPEN"\][^{]*\{[^}]*height:\s*100%/i.test(contentCss)) {
   fail('content.css must not use height: 100% on PLAYER_PAGE_OPEN (breaks 1:1 square aspect ratio in block layout)');

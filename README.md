@@ -6,10 +6,10 @@
 
   <p>
     <a href="https://github.com/fadhilafif98/ytm-lite/releases/latest">
-      <img src="https://img.shields.io/badge/version-1.1.1-FF2E54?style=flat-square" alt="Version 1.1.1">
+      <img src="https://img.shields.io/badge/version-1.2.0-FF2E54?style=flat-square" alt="Version 1.2.0">
     </a>
     <img src="https://img.shields.io/badge/manifest-v3-1A1D27?style=flat-square&logo=googlechrome&logoColor=white" alt="Manifest V3">
-    <img src="https://img.shields.io/badge/browsers-Chrome%20%7C%20Edge%20%7C%20Brave%20%7C%20Arc-2A2E3B?style=flat-square" alt="Supported Browsers">
+    <img src="https://img.shields.io/badge/browsers-Chrome%20%7C%20Firefox%20%7C%20Edge%20%7C%20Brave-2A2E3B?style=flat-square" alt="Supported Browsers">
     <a href="PRIVACY.md">
       <img src="https://img.shields.io/badge/privacy-100%25%20local-22C55E?style=flat-square" alt="100% Local">
     </a>
@@ -63,12 +63,13 @@ Music Video (OMV / UGC)
 | **Variant protection** | Keeps remixes, live sessions, acoustic, instrumental, slowed, and sped-up tracks intact | ● |
 | **Square album art & clean metadata** | Replaces 16:9 video thumbnails with `544×544` album covers and strips view/like counts | ● |
 | **Hide video fallback** | Displays clean square cover art when no official audio version exists (never hides ads) | ○ |
+| **Disable "Still watching?"** | Dismisses idle playback prompts and refreshes activity timestamps automatically | ○ |
 | **Persistent local song cache** | Stores up to 2,500 mappings in `chrome.storage.local` with live quota bar & one-click clear | ● |
 | **Adaptive Light & Dark popup** | Follows system color scheme automatically with an instant header theme override | ● |
 
 ## Install
 
-YTM Lite works on **Google Chrome (111+)**, **Microsoft Edge**, **Brave**, **Arc**, **Vivaldi**, and other Chromium-based browsers.
+YTM Lite works on **Google Chrome (111+)**, **Firefox (140+)**, **Microsoft Edge**, **Brave**, **Arc**, **Vivaldi**, and other Chromium-based browsers.
 
 ### Option 1: Download Release `.zip` (Recommended)
 
@@ -90,18 +91,18 @@ npm install
 npm run build
 ```
 
-Then load the generated `dist/` folder via **Load unpacked** in `chrome://extensions`.
+Then load the generated `dist/` folder via **Load unpacked** in `chrome://extensions` (or run `npm run build:firefox` and load `dist-firefox/manifest.json` in `about:debugging`).
 
 > [!NOTE]
 > The extension is written in strict TypeScript ES modules (`*.ts`) and bundled directly into `dist/` with `esbuild` (zero runtime dependencies).
 
 ## Privacy & Permissions
 
-YTM Lite runs **with zero tracking** inside your browser. There are no external developer servers, no analytics, and no telemetry; only your two toggle preferences sync via Chrome Sync (`chrome.storage.sync`), while your song mapping cache stays 100% local. Read the full disclosure in [PRIVACY.md](PRIVACY.md).
+YTM Lite runs **with zero tracking** inside your browser. There are no external developer servers, no analytics, and no telemetry; only your three toggle preferences sync via Chrome Sync (`chrome.storage.sync`), while your song mapping cache stays 100% local. Read the full disclosure in [PRIVACY.md](PRIVACY.md).
 
 | Permission / Scope | Why it is needed |
 | --- | --- |
-| `storage` | Syncs your two toggle preferences via `chrome.storage.sync` and stores resolved song mappings locally via `chrome.storage.local`. |
+| `storage` | Syncs your three toggle preferences via `chrome.storage.sync` and stores resolved song mappings locally via `chrome.storage.local`. |
 | `https://music.youtube.com/*` | Injects the playback resolver and optional square cover-art stylesheet exclusively on YouTube Music. |
 
 ## Project Structure
@@ -121,18 +122,24 @@ ytm-lite/
 │       └── content.css     # Audio-only 1:1 cover layout for fallback mode (preserves ads)
 ├── src/                    # Strict TypeScript source code compiled to dist/
 │   ├── types.d.ts          # Shared TypeScript interfaces for YouTube Music & extension APIs
+│   ├── shared/
+│   │   └── constants.ts    # Storage keys, defaults, cache limits & shared URL/DOM helpers
 │   ├── core/
 │   │   ├── matcher.ts      # Title/artist/duration/variant scoring & payload extraction
 │   │   ├── cache.ts        # Session & memory mapping store with cross-tab hydration
 │   │   └── resolver.ts     # 3-stage on-demand ATV resolver & album VL pairing
 │   ├── content/
 │   │   ├── inject.ts       # MAIN-world fetch/XHR & YTMUSIC_INITIAL_DATA interceptor
+│   │   ├── dom-sync.ts     # MAIN-world player aspect-ratio, cover-art & MediaSession sync
+│   │   ├── payload-rewriter.ts # InnerTube /player and /next payload ATV rewriter
+│   │   ├── prefetch.ts     # Queue, hover, and pointerdown background ATV prefetcher
 │   │   └── content.ts      # Isolated-world settings bridge, cache sync & Song toggle watcher
 │   └── popup/
 │       ├── popup.ts        # Popup controls, theme toggle, live cache usage & storage listeners
 │       └── theme-init.ts   # Synchronous color-scheme hydration (FOUC prevention, MV3 CSP safe)
 ├── scripts/
-│   └── build.mjs           # Compiles TypeScript to dist/ and copies public/ assets
+│   ├── build.mjs           # Compiles TypeScript to dist/ (or dist-firefox/) and copies public/ assets
+│   └── qa.mjs              # Pre-push QA gate (typecheck, build, MV3, CSP, icons & unit tests)
 ├── tests/                  # node:test regression suites running against built dist/ modules
 ├── assets/                 # High-res logo & README showcase preview
 ├── .github/                # CI validation, auto-release zip workflow & bug report form

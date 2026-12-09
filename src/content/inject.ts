@@ -1,17 +1,12 @@
-import { debugLog, isAllowedThumbUrl, isSafeVideoId } from '../shared/constants';
+import { debugLog, clearForcedAtvAttribute } from '../shared/constants';
 import {
-  isResolvableNonAtvType,
   extractTrackFromPlayerData,
-  getMusicVideoType,
-  setMusicVideoTypeAtv,
-  findFirstWatchEndpoint,
   extractResponsiveItems,
-  extractPlaylistPanelItems,
-  isVideoStatText,
-  stripViewsAndLikesFromByline
+  extractPlaylistPanelItems
 } from '../core/matcher';
 import {
   isEnabled,
+  isDisableStillWatchingEnabled,
   omvToAtvMap,
   atvToOmvMap,
   videoThumbMap,
@@ -19,7 +14,6 @@ import {
   knownAtvSet,
   noAtvSet,
   pendingPlayerSwaps,
-  rememberMapping,
   registerTracksMetadata,
   markPlayerRequest,
   wasRecentlyLoadedAsAtv
@@ -30,10 +24,16 @@ import {
   collectCounterpartMappings,
   fetchVlAlbumTracks,
   pairAndRememberTracks,
+  canAttemptResolve,
   resolveTrack,
-  waitForResolve,
-  getBackoffRemainingMs
+  waitForResolve
 } from '../core/resolver';
+import {
+  rewritePayloadToAtv,
+  stripYouThereFromPlayerResponse
+} from './payload-rewriter';
+import { createDomSync } from './dom-sync';
+import { createPrefetcher } from './prefetch';
 
 (() => {
   if (window.__ytmLiteInjected) return;
@@ -46,9 +46,10 @@ import {
   const COLD_PLAYER_RESOLVE_TIMEOUT_MS = 900;
   const NEXT_RESOLVE_TIMEOUT_MS = 450;
   const BROWSE_VL_WAIT_MS = 120;
-  const NEXT_PREFETCH_DELAY_MS = 350;
-  const HOVER_PREFETCH_DELAY_MS = 120;
   const LATE_REDIRECT_MAX_PLAYED_SEC = 4.0;
+  const LACT_REFRESH_INTERVAL_MS = 60_000;
+
+  let lactTimer: ReturnType<typeof setInterval> | null = null;
   let lastRedirectedOmv = '';
   let lastRedirectTime = 0;
   let activeTrackSeq = 0;
@@ -57,139 +58,55 @@ import {
   let manualVideoId = '';
   let activePlayerAbortController: AbortController | null = null;
   let activePlayerAbortVideoId = '';
-  let activeQueueItems: YtmTrackMeta[] = [];
-  let activeQueueSourceUrl = '';
-  let activeQueueContext: unknown = undefined;
-  let nextPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
-  let nextPrefetchAbortController: AbortController | null = null;
-  let hoverPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastHoveredVideoId = '';
-  let pointerPrefetchBound = false;
-  let boundSyncVideoEl: HTMLVideoElement | null = null;
-  let observedPlayerEl: Element | null = null;
-  let playerModeObserver: MutationObserver | null = null;
-  let observedPlayerPageEl: Element | null = null;
-  let playerPageObserver: MutationObserver | null = null;
-  let observedBylineEl: Element | null = null;
-  let bylineObserver: MutationObserver | null = null;
-  let observedSongImgEl: Element | null = null;
-  let songImgObserver: MutationObserver | null = null;
-  let coverSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function cancelNextPrefetch(): void {
-    if (nextPrefetchTimer !== null) {
-      clearTimeout(nextPrefetchTimer);
-      nextPrefetchTimer = null;
-    }
-    if (nextPrefetchAbortController) {
-      try {
-        nextPrefetchAbortController.abort();
-      } catch {
-        // Ignore abort errors
-      }
-      nextPrefetchAbortController = null;
-    }
+  function isCurrentTrack(seq: number): boolean {
+    return seq === activeTrackSeq;
   }
 
-  function updateActiveQueue(
-    panelItems: YtmTrackMeta[],
-    sourceUrl: string,
-    context?: unknown
-  ): void {
-    if (!Array.isArray(panelItems) || panelItems.length === 0) return;
-    activeQueueItems = panelItems;
-    if (sourceUrl) activeQueueSourceUrl = sourceUrl;
-    if (context) activeQueueContext = context;
-  }
-
-  function findNextUncachedQueueCandidate(
-    items: YtmTrackMeta[],
-    currentVid = ''
-  ): YtmTrackMeta | null {
-    if (!Array.isArray(items) || items.length < 2) return null;
-    let startIdx = -1;
-    if (currentVid) {
-      const mappedOmv = atvToOmvMap.get(currentVid) || '';
-      const mappedAtv = omvToAtvMap.get(currentVid) || '';
-      startIdx = items.findIndex(
-        (item) =>
-          item?.videoId === currentVid ||
-          (Boolean(mappedOmv) && item?.videoId === mappedOmv) ||
-          (Boolean(mappedAtv) && item?.videoId === mappedAtv)
-      );
-    }
-    if (startIdx < 0) {
-      startIdx = items.findIndex((item) => item?.selected);
-    }
-    if (startIdx < 0) {
-      startIdx = 0;
-    }
-    // Look up to 2 tracks ahead so if next track is already ATV/cached, we still pre-warm the upcoming OMV
-    const maxLook = Math.min(items.length - 1, startIdx + 2);
-    for (let i = startIdx + 1; i <= maxLook; i++) {
-      const cand = items[i];
-      if (
-        cand?.videoId &&
-        isResolvableNonAtvType(cand.musicVideoType, cand) &&
-        !omvToAtvMap.has(cand.videoId) &&
-        !noAtvSet.has(cand.videoId)
-      ) {
-        return cand;
-      }
-    }
-    return null;
-  }
-
-  function scheduleNextTrackPrefetch(
-    panelItems: YtmTrackMeta[],
-    sourceUrl: string,
-    context?: unknown,
-    currentVid = ''
-  ): void {
-    cancelNextPrefetch();
-    if (!isEnabled() || !Array.isArray(panelItems) || panelItems.length < 2) return;
-    if (typeof getBackoffRemainingMs === 'function' && getBackoffRemainingMs() > 0) return;
-
-    const nextCandidate = findNextUncachedQueueCandidate(panelItems, currentVid);
-    if (!nextCandidate) return;
-
-    const capturedSeq = activeTrackSeq;
-    const effectiveUrl =
-      sourceUrl ||
-      activeQueueSourceUrl ||
-      `${window.location.origin}/youtubei/v1/search?prettyPrint=false`;
-    const effectiveContext = context || activeQueueContext;
-
-    nextPrefetchTimer = setTimeout(() => {
-      nextPrefetchTimer = null;
-      if (!isEnabled() || capturedSeq !== activeTrackSeq) return;
-      if (typeof getBackoffRemainingMs === 'function' && getBackoffRemainingMs() > 0) return;
-      if (omvToAtvMap.has(nextCandidate.videoId) || noAtvSet.has(nextCandidate.videoId)) return;
-
-      const controller = typeof AbortController === 'function' ? new AbortController() : null;
-      nextPrefetchAbortController = controller;
-      void resolveTrack(nextCandidate, effectiveUrl, effectiveContext, {
-        signal: controller?.signal || null
-      }).finally(() => {
-        if (nextPrefetchAbortController === controller) {
-          nextPrefetchAbortController = null;
-        }
-      });
-    }, NEXT_PREFETCH_DELAY_MS);
-  }
-
-  function scheduleQueuePrefetchForActiveTrack(currentVid: string): void {
-    if (!currentVid || activeQueueItems.length < 2) return;
-    scheduleNextTrackPrefetch(
-      activeQueueItems,
-      activeQueueSourceUrl,
-      activeQueueContext,
-      currentVid
+  function isManualVideoActiveFor(videoId: string, altVideoId = ''): boolean {
+    if (!manualVideoId) return false;
+    return (
+      manualVideoId === videoId ||
+      (Boolean(altVideoId) && manualVideoId === altVideoId) ||
+      atvToOmvMap.get(videoId) === manualVideoId ||
+      omvToAtvMap.get(videoId) === manualVideoId
     );
   }
 
+  const domSync = createDomSync({
+    getActiveTrackSeq: () => activeTrackSeq,
+    getLatestRequestedAtv: () => latestRequestedAtv,
+    isManualVideoActiveFor
+  });
+
+  const prefetcher = createPrefetcher({
+    getActiveTrackSeq: () => activeTrackSeq
+  });
+
+  function refreshLact(): void {
+    try {
+      window._lact = Date.now();
+    } catch {
+      // Ignore _lact errors
+    }
+  }
+
+  function syncLactHeartbeat(active: boolean): void {
+    if (active) {
+      refreshLact();
+      if (lactTimer === null && typeof setInterval === 'function') {
+        lactTimer = setInterval(refreshLact, LACT_REFRESH_INTERVAL_MS);
+      }
+    } else if (lactTimer !== null) {
+      if (typeof clearInterval === 'function') {
+        clearInterval(lactTimer);
+      }
+      lactTimer = null;
+    }
+  }
+
   function beginActiveTrack(origVideoId: string): { seq: number; signal?: AbortSignal } {
-    cancelNextPrefetch();
+    prefetcher.cancelNextPrefetch();
     const seq = ++activeTrackSeq;
     if (
       activePlayerAbortController &&
@@ -225,36 +142,6 @@ import {
     return { seq };
   }
 
-  function isCurrentTrack(seq: number): boolean {
-    return seq === activeTrackSeq;
-  }
-
-  function isManualVideoActiveFor(videoId: string, altVideoId = ''): boolean {
-    if (!manualVideoId) return false;
-    return (
-      manualVideoId === videoId ||
-      (Boolean(altVideoId) && manualVideoId === altVideoId) ||
-      atvToOmvMap.get(videoId) === manualVideoId ||
-      omvToAtvMap.get(videoId) === manualVideoId
-    );
-  }
-
-  function scheduleCoverSync(videoId: string, delayMs = 120, attempt = 0): void {
-    if (coverSyncTimer !== null) {
-      clearTimeout(coverSyncTimer);
-      coverSyncTimer = null;
-    }
-    const capturedSeq = activeTrackSeq;
-    coverSyncTimer = setTimeout(() => {
-      coverSyncTimer = null;
-      if (capturedSeq !== activeTrackSeq || !isEnabled()) return;
-      const synced = syncDomCoverArt(videoId);
-      if (!synced && attempt < 4) {
-        scheduleCoverSync(videoId, 220, attempt + 1);
-      }
-    }, delayMs);
-  }
-
   async function scheduleLateRedirect(
     resolvePromise: Promise<boolean>,
     omvId: string,
@@ -265,8 +152,6 @@ import {
       if (!found || !isCurrentTrack(expectedSeq)) return;
       const lateAtv = omvToAtvMap.get(omvId);
       if (!lateAtv) return;
-      // Avoid jarring mid-song restart if OMV already played smoothly past the grace window;
-      // the resolved mapping stays cached for instant swaps on future plays.
       const moviePlayer = document.getElementById('movie_player') as YtmMoviePlayer | null;
       const rawTime =
         typeof moviePlayer?.getCurrentTime === 'function'
@@ -281,7 +166,7 @@ import {
           atvId: lateAtv,
           rawTime
         });
-        syncDomCoverArt(omvId);
+        domSync.syncDomCoverArt(omvId);
         return;
       }
       redirectPlayerToAtv({
@@ -315,594 +200,35 @@ import {
     [key: string]: unknown;
   }
 
-  function emitSwapState(pending: boolean, videoId = '', isAtv?: boolean): void {
+  function emitSwapState(
+    pending: boolean,
+    videoId = '',
+    isAtv?: boolean,
+    noAtv?: boolean
+  ): void {
     try {
       const vid = String(videoId || '');
       const resolvedIsAtv =
         typeof isAtv === 'boolean'
           ? isAtv
           : Boolean(!pending && vid && (atvToOmvMap.has(vid) || knownAtvSet.has(vid)));
+      const resolvedNoAtv =
+        typeof noAtv === 'boolean'
+          ? noAtv
+          : Boolean(!pending && vid && !resolvedIsAtv && noAtvSet.has(vid));
       window.dispatchEvent(
         new CustomEvent('ytm-lite-swap-state', {
-          detail: { pending: Boolean(pending), videoId: vid, isAtv: resolvedIsAtv }
+          detail: {
+            pending: Boolean(pending),
+            videoId: vid,
+            isAtv: resolvedIsAtv,
+            noAtv: resolvedNoAtv
+          }
         })
       );
     } catch {
       // Ignore event errors
     }
-  }
-
-  function getCurrentMoviePlayerVideoId(): string {
-    try {
-      const moviePlayer = document.getElementById('movie_player') as YtmMoviePlayer | null;
-      return typeof moviePlayer?.getVideoData === 'function'
-        ? moviePlayer.getVideoData()?.video_id || ''
-        : '';
-    } catch {
-      return '';
-    }
-  }
-
-  function rewritePayloadToAtv(root: unknown): { modified: boolean; activeSwap: ActiveSwapInfo | null } {
-    let modified = false;
-    let activeSwap: ActiveSwapInfo | null = null;
-
-    function walk(node: unknown): void {
-      if (!node || typeof node !== 'object') return;
-      if (Array.isArray(node)) {
-        for (let i = 0; i < node.length; i++) walk(node[i]);
-        return;
-      }
-      const rec = node as Record<string, unknown>;
-
-      // 1. Swap official YouTube Premium/wrapper counterpart
-      if (rec.playlistPanelVideoWrapperRenderer) {
-        const wrapper = rec.playlistPanelVideoWrapperRenderer as YtmPlaylistPanelVideoWrapperRenderer;
-        const primary = wrapper.primaryRenderer?.playlistPanelVideoRenderer;
-        const counterparts = wrapper.counterpart;
-
-        if (primary && Array.isArray(counterparts)) {
-          const primaryType = getMusicVideoType(
-            primary?.navigationEndpoint?.watchEndpoint
-          );
-          if (primaryType !== 'MUSIC_VIDEO_TYPE_ATV') {
-            const atvEntry = counterparts.find((entry) => {
-              const r = entry?.counterpartRenderer?.playlistPanelVideoRenderer;
-              return (
-                r &&
-                getMusicVideoType(r?.navigationEndpoint?.watchEndpoint) ===
-                  'MUSIC_VIDEO_TYPE_ATV'
-              );
-            });
-
-            if (atvEntry?.counterpartRenderer?.playlistPanelVideoRenderer) {
-              const atvRenderer = atvEntry.counterpartRenderer.playlistPanelVideoRenderer;
-              const omvId = primary.videoId;
-              const atvId = atvRenderer.videoId;
-
-              if (omvId && atvId && omvId !== atvId) {
-                rememberMapping(omvId, atvId, atvRenderer?.thumbnail?.thumbnails);
-                if (primary.selected) {
-                  atvRenderer.selected = true;
-                  primary.selected = false;
-                  activeSwap = {
-                    omvId,
-                    atvId,
-                    playlistId:
-                      atvRenderer?.navigationEndpoint?.watchEndpoint?.playlistId ||
-                      primary?.navigationEndpoint?.watchEndpoint?.playlistId ||
-                      ''
-                  };
-                }
-                wrapper.primaryRenderer = {
-                  playlistPanelVideoRenderer: atvRenderer
-                };
-                atvEntry.counterpartRenderer = {
-                  playlistPanelVideoRenderer: primary
-                };
-                modified = true;
-                // Walk only primaryRenderer so counterpartRenderer keeps its original OMV videoId for the Video toggle
-                walk(wrapper.primaryRenderer);
-                return;
-              }
-            }
-          }
-        }
-      }
-
-      // 2. Rewrite plain playlistPanelVideoRenderer using omvToAtvMap + square cover + clean byline
-      const panelRenderer = rec.playlistPanelVideoRenderer as YtmPlaylistPanelVideoRenderer | undefined;
-      if (panelRenderer?.videoId) {
-        const origId = panelRenderer.videoId;
-        const mappedAtv = omvToAtvMap.get(origId);
-        if (mappedAtv) {
-          panelRenderer.videoId = mappedAtv;
-          if (panelRenderer.navigationEndpoint?.watchEndpoint) {
-            panelRenderer.navigationEndpoint.watchEndpoint.videoId = mappedAtv;
-            setMusicVideoTypeAtv(panelRenderer.navigationEndpoint.watchEndpoint);
-          }
-          stripViewsAndLikesFromByline(panelRenderer.longBylineText);
-          stripViewsAndLikesFromByline(panelRenderer.shortBylineText);
-          if (panelRenderer.selected) {
-            activeSwap = {
-              omvId: origId,
-              atvId: mappedAtv,
-              playlistId: panelRenderer.navigationEndpoint?.watchEndpoint?.playlistId || ''
-            };
-          }
-          modified = true;
-        }
-        const squareThumbs =
-          videoThumbMap.get(panelRenderer.videoId) || videoThumbMap.get(origId);
-        if (squareThumbs && panelRenderer.thumbnail) {
-          panelRenderer.thumbnail.thumbnails = squareThumbs.map((t) => ({ ...t }));
-          modified = true;
-        }
-      }
-
-      // 2b. Rewrite musicResponsiveListItemRenderer thumbnail (Playlist / Search / Home rows)
-      if (rec.musicResponsiveListItemRenderer) {
-        const r = rec.musicResponsiveListItemRenderer as YtmResponsiveListItemRenderer;
-        const rowVid =
-          r?.playlistItemData?.videoId || findFirstWatchEndpoint(r)?.videoId || '';
-        const mappedAtv = omvToAtvMap.get(rowVid);
-        const squareThumbs =
-          videoThumbMap.get(mappedAtv || rowVid) || videoThumbMap.get(rowVid);
-        if (squareThumbs && r?.thumbnail?.musicThumbnailRenderer?.thumbnail) {
-          r.thumbnail.musicThumbnailRenderer.thumbnail.thumbnails = squareThumbs.map(
-            (t) => ({ ...t })
-          );
-          modified = true;
-        }
-      }
-
-      // 2c. Rewrite musicTwoRowItemRenderer thumbnail (Home / Explore / Quick picks cards)
-      if (rec.musicTwoRowItemRenderer) {
-        const r = rec.musicTwoRowItemRenderer as YtmTwoRowItemRenderer;
-        const cardWe = r?.navigationEndpoint?.watchEndpoint || findFirstWatchEndpoint(r);
-        const cardVid = cardWe?.videoId || '';
-        if (cardVid) {
-          const mappedAtv = omvToAtvMap.get(cardVid);
-          const squareThumbs =
-            videoThumbMap.get(mappedAtv || cardVid) || videoThumbMap.get(cardVid);
-          if (squareThumbs && r?.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail) {
-            r.thumbnailRenderer.musicThumbnailRenderer.thumbnail.thumbnails = squareThumbs.map(
-              (t) => ({ ...t })
-            );
-            modified = true;
-          }
-        }
-      }
-
-      // 3. Rewrite any watchEndpoint pointing to a mapped OMV
-      const watchEndpoint = rec.watchEndpoint as YtmWatchEndpoint | undefined;
-      if (watchEndpoint?.videoId) {
-        const mappedAtv = omvToAtvMap.get(watchEndpoint.videoId);
-        if (mappedAtv) {
-          watchEndpoint.videoId = mappedAtv;
-          setMusicVideoTypeAtv(watchEndpoint);
-          modified = true;
-        }
-      }
-
-      // 4. Rewrite playlistItemData.videoId
-      const playlistItemData = rec.playlistItemData as { videoId?: string } | undefined;
-      if (playlistItemData?.videoId) {
-        const mappedAtv = omvToAtvMap.get(playlistItemData.videoId);
-        if (mappedAtv) {
-          playlistItemData.videoId = mappedAtv;
-          modified = true;
-        }
-      }
-
-      // 5. Rewrite queueAddEndpoint.queueTarget.videoId
-      const queueTarget = rec.queueTarget as { videoId?: string } | undefined;
-      if (queueTarget?.videoId) {
-        const mappedAtv = omvToAtvMap.get(queueTarget.videoId);
-        if (mappedAtv) {
-          queueTarget.videoId = mappedAtv;
-          modified = true;
-        }
-      }
-
-      const keys = Object.keys(rec);
-      for (let i = 0; i < keys.length; i++) walk(rec[keys[i]]);
-    }
-
-    walk(root);
-    return { modified, activeSwap };
-  }
-
-  function getPlayerBarBylineContainer(): Element | null {
-    return (
-      document.querySelector('ytmusic-player-bar yt-formatted-string.byline') ||
-      document.querySelector('ytmusic-player-bar .byline yt-formatted-string') ||
-      document.querySelector('ytmusic-player-bar .byline')
-    );
-  }
-
-  function syncDomPlayerBarByline(isSwappedAtv: boolean): void {
-    try {
-      const bylineEl = getPlayerBarBylineContainer();
-      if (!bylineEl || !bylineEl.children) return;
-      const children = Array.from(bylineEl.children) as HTMLElement[];
-      for (const child of children) {
-        if (child?.dataset?.ytmLiteHiddenStat) {
-          delete child.dataset.ytmLiteHiddenStat;
-        }
-      }
-      if (!isSwappedAtv) return;
-      for (let i = 0; i < children.length; i++) {
-        const child = children[i];
-        if (!child || child.tagName === 'A') continue;
-        const text = (child.textContent || '').trim();
-        if (!text || !isVideoStatText(text)) continue;
-        child.dataset.ytmLiteHiddenStat = '1';
-        for (let j = i - 1; j >= 0; j--) {
-          const prev = children[j];
-          if (!prev || prev.dataset?.ytmLiteHiddenStat === '1') continue;
-          const prevText = (prev.textContent || '').trim();
-          if (/^[•·|-]+$/.test(prevText)) {
-            prev.dataset.ytmLiteHiddenStat = '1';
-          }
-          break;
-        }
-      }
-      // Also hide any dangling trailing bullet separator
-      for (let i = children.length - 1; i >= 0; i--) {
-        const child = children[i];
-        if (!child || child.dataset?.ytmLiteHiddenStat === '1') continue;
-        const text = (child.textContent || '').trim();
-        if (/^[•·|-]+$/.test(text)) {
-          child.dataset.ytmLiteHiddenStat = '1';
-          continue;
-        }
-        break;
-      }
-    } catch {
-      // Ignore DOM byline errors
-    }
-  }
-
-  function isGoogleArtUrl(url: string): boolean {
-    return /^https:\/\/([a-z0-9-]+\.)*googleusercontent\.com\//i.test(url);
-  }
-
-  function getGoogleArtBase(url: string): string {
-    if (!isGoogleArtUrl(url)) return '';
-    return url.replace(/=[^/?#]+$/, '');
-  }
-
-  function isSameGoogleArtBase(urlA: string, urlB: string): boolean {
-    const baseA = getGoogleArtBase(urlA);
-    return Boolean(baseA && baseA === getGoogleArtBase(urlB));
-  }
-
-  function syncMediaSessionArtwork(hiResUrl: string): void {
-    try {
-      if (!isGoogleArtUrl(hiResUrl)) return;
-      const ms = (typeof navigator !== 'undefined' ? navigator.mediaSession : null) as
-        | { metadata?: { title?: string; artist?: string; album?: string; artwork?: Array<{ src: string; sizes?: string; type?: string }> } | null }
-        | null;
-      if (!ms?.metadata) return;
-      const curArt = ms.metadata.artwork;
-      if (
-        Array.isArray(curArt) &&
-        curArt.some((a) => a?.src === hiResUrl)
-      ) {
-        return;
-      }
-      ms.metadata.artwork = [
-        { src: hiResUrl, sizes: '544x544', type: 'image/jpeg' }
-      ];
-    } catch {
-      // Ignore MediaSession errors in restricted environments
-    }
-  }
-
-  function getPlayerResponseSquareThumb(videoId: string): string {
-    try {
-      const moviePlayer = document.getElementById('movie_player') as YtmMoviePlayer | null;
-      const resp =
-        typeof moviePlayer?.getPlayerResponse === 'function'
-          ? moviePlayer.getPlayerResponse()
-          : undefined;
-      if (!resp?.videoDetails || resp.videoDetails.videoId !== videoId) return '';
-      const thumbs = resp.videoDetails.thumbnail?.thumbnails;
-      if (!Array.isArray(thumbs) || thumbs.length === 0) return '';
-      // Never pull/cache 16:9 ytimg.com MV frames as square cover art
-      const validGoogle = thumbs.filter(
-        (t) => isAllowedThumbUrl(t?.url) && isGoogleArtUrl(t.url)
-      );
-      if (validGoogle.length === 0) return '';
-      const best = validGoogle[validGoogle.length - 1];
-      let url = best.url;
-      if (/w\d+-h\d+/.test(url)) {
-        url = url.replace(/w\d+-h\d+/, 'w544-h544');
-      }
-      if (!videoThumbMap.has(videoId)) {
-        videoThumbMap.set(videoId, [{ url, width: 544, height: 544 }]);
-      }
-      return url;
-    } catch {
-      return '';
-    }
-  }
-
-  function clearForcedAtvPlayerMode(playerEl: Element | null): void {
-    if (!playerEl) return;
-    if (playerEl.hasAttribute('data-ytm-lite-atv')) {
-      playerEl.removeAttribute('data-ytm-lite-atv');
-    }
-    try {
-      const styled = playerEl as HTMLElement;
-      if (styled.style?.getPropertyValue?.('--ytmusic-player-aspect-ratio') === '1') {
-        styled.style.removeProperty('--ytmusic-player-aspect-ratio');
-      }
-    } catch {
-      // Ignore style errors
-    }
-  }
-
-  function applyNativeAtvPlayerMode(
-    playerEl: Element | null,
-    playerPageEl: Element | null
-  ): boolean {
-    if (!playerEl) return false;
-    if (playerEl.hasAttribute('is-advertisement-playing')) {
-      clearForcedAtvPlayerMode(playerEl);
-      return false;
-    }
-    let changed = false;
-    if (playerEl.getAttribute('playback-mode') !== 'ATV_PREFERRED') {
-      playerEl.setAttribute('playback-mode', 'ATV_PREFERRED');
-      changed = true;
-    }
-    if (playerEl.hasAttribute('video-mode')) {
-      playerEl.removeAttribute('video-mode');
-      changed = true;
-    }
-    if (playerEl.getAttribute('data-ytm-lite-atv') !== '1') {
-      playerEl.setAttribute('data-ytm-lite-atv', '1');
-      changed = true;
-    }
-    try {
-      const styled = playerEl as HTMLElement;
-      if (styled.style?.setProperty) {
-        if (styled.style.getPropertyValue?.('--ytmusic-player-aspect-ratio') !== '1') {
-          styled.style.setProperty('--ytmusic-player-aspect-ratio', '1');
-          changed = true;
-        }
-      }
-    } catch {
-      // Ignore style errors
-    }
-    try {
-      const polymerPlayer = playerEl as Element & { videoMode?: boolean };
-      if (polymerPlayer.videoMode === true) {
-        polymerPlayer.videoMode = false;
-      }
-    } catch {
-      // Ignore read-only Polymer property
-    }
-    if (playerPageEl?.hasAttribute('video-mode')) {
-      playerPageEl.removeAttribute('video-mode');
-      changed = true;
-    }
-    return changed;
-  }
-
-  function syncDomCoverArt(videoId: string): boolean {
-    if (!isEnabled() || !videoId) return true;
-    bindReactiveCoverSync();
-    const curVidImmediate = getCurrentMoviePlayerVideoId();
-    if (curVidImmediate && curVidImmediate !== videoId) {
-      return false;
-    }
-    const thumbs = videoThumbMap.get(videoId);
-    const rawCachedThumb = thumbs?.[thumbs.length - 1]?.url || '';
-    const hiResUrl =
-      (isGoogleArtUrl(rawCachedThumb) ? rawCachedThumb : '') ||
-      getPlayerResponseSquareThumb(videoId) ||
-      rawCachedThumb;
-
-    const apply = (): void => {
-      if (!isEnabled()) return;
-      const playerEl = document.querySelector('ytmusic-player');
-      const playerPageEl = document.querySelector('ytmusic-player-page');
-      const curVid = getCurrentMoviePlayerVideoId();
-
-      if (curVid && curVid !== videoId) return;
-      if (!curVid && latestRequestedAtv && videoId !== latestRequestedAtv) return;
-      if (isManualVideoActiveFor(videoId, curVid)) {
-        clearForcedAtvPlayerMode(playerEl);
-        return;
-      }
-
-      const isKnownAtv = atvToOmvMap.has(videoId) || knownAtvSet.has(videoId);
-      if (isKnownAtv) {
-        applyNativeAtvPlayerMode(playerEl, playerPageEl);
-      } else {
-        clearForcedAtvPlayerMode(playerEl);
-      }
-
-      syncDomPlayerBarByline(atvToOmvMap.has(videoId));
-
-      if (!hiResUrl) return;
-      const isGoogleArt = isGoogleArtUrl(hiResUrl);
-      if (isGoogleArt) {
-        syncMediaSessionArtwork(hiResUrl);
-      }
-      const targets = [
-        document.querySelector('ytmusic-player #song-image #img') ||
-          document.querySelector('ytmusic-player #song-image img'),
-        document.querySelector('ytmusic-player-bar img.image'),
-        document.querySelector('ytmusic-player-queue-item[selected] img')
-      ];
-      for (const img of targets) {
-        if (!img) continue;
-        const src = img.getAttribute('src') || '';
-        if (src === hiResUrl) continue;
-        const sameArtAlreadyHiRes =
-          isGoogleArt && isSameGoogleArtBase(src, hiResUrl) && /w544-h544/.test(src);
-        if (sameArtAlreadyHiRes) continue;
-        const shouldReplace =
-          !src ||
-          src.startsWith('data:') ||
-          src.includes('ytimg.com') ||
-          isGoogleArt;
-        if (shouldReplace) {
-          img.setAttribute('src', hiResUrl);
-        }
-      }
-    };
-
-    if (typeof requestAnimationFrame === 'function' && !document.hidden) {
-      requestAnimationFrame(apply);
-    } else {
-      apply();
-    }
-    return Boolean(curVidImmediate === videoId || (!curVidImmediate && videoId === latestRequestedAtv));
-  }
-
-  function enforceAtvPlayerMode(playerEl: Element | null): void {
-    if (!isEnabled() || !playerEl) return;
-    if (playerEl.hasAttribute('is-advertisement-playing')) {
-      clearForcedAtvPlayerMode(playerEl);
-      return;
-    }
-    const curVid = getCurrentMoviePlayerVideoId() || latestRequestedAtv;
-    if (!curVid || isManualVideoActiveFor(curVid)) {
-      clearForcedAtvPlayerMode(playerEl);
-      return;
-    }
-    const isKnownAtv = atvToOmvMap.has(curVid) || knownAtvSet.has(curVid);
-    if (!isKnownAtv) {
-      clearForcedAtvPlayerMode(playerEl);
-      return;
-    }
-    const playerPageEl = document.querySelector('ytmusic-player-page');
-    const changed = applyNativeAtvPlayerMode(playerEl, playerPageEl);
-    if (changed) {
-      syncDomCoverArt(curVid);
-    } else if (atvToOmvMap.has(curVid)) {
-      syncDomPlayerBarByline(true);
-    }
-  }
-
-  function attachPlayerDomGuard(): void {
-    if (typeof MutationObserver !== 'function') return;
-    const playerEl = document.querySelector('ytmusic-player');
-    if (playerEl && playerEl !== observedPlayerEl) {
-      if (playerModeObserver) {
-        playerModeObserver.disconnect();
-        playerModeObserver = null;
-      }
-      observedPlayerEl = playerEl;
-      playerModeObserver = new MutationObserver(() => {
-        enforceAtvPlayerMode(playerEl);
-      });
-      playerModeObserver.observe(playerEl, {
-        attributes: true,
-        attributeFilter: ['video-mode', 'playback-mode', 'player-ui-state', 'is-advertisement-playing']
-      });
-      enforceAtvPlayerMode(playerEl);
-    }
-
-    const playerPageEl = document.querySelector('ytmusic-player-page');
-    if (playerPageEl && playerPageEl !== observedPlayerPageEl) {
-      if (playerPageObserver) {
-        playerPageObserver.disconnect();
-        playerPageObserver = null;
-      }
-      observedPlayerPageEl = playerPageEl;
-      playerPageObserver = new MutationObserver(() => {
-        enforceAtvPlayerMode(document.querySelector('ytmusic-player'));
-      });
-      playerPageObserver.observe(playerPageEl, {
-        attributes: true,
-        attributeFilter: ['video-mode']
-      });
-      enforceAtvPlayerMode(playerEl);
-    }
-
-    const bylineEl = getPlayerBarBylineContainer();
-    if (bylineEl && bylineEl !== observedBylineEl) {
-      if (bylineObserver) {
-        bylineObserver.disconnect();
-        bylineObserver = null;
-      }
-      observedBylineEl = bylineEl;
-      bylineObserver = new MutationObserver(() => {
-        if (!isEnabled()) return;
-        const curVid = getCurrentMoviePlayerVideoId() || latestRequestedAtv;
-        if (!curVid || isManualVideoActiveFor(curVid)) return;
-        syncDomPlayerBarByline(atvToOmvMap.has(curVid));
-      });
-      bylineObserver.observe(bylineEl, {
-        childList: true,
-        subtree: true,
-        characterData: true
-      });
-    }
-
-    const songImgEl =
-      document.querySelector('ytmusic-player #song-image #img') ||
-      document.querySelector('ytmusic-player #song-image img');
-    if (songImgEl && songImgEl !== observedSongImgEl) {
-      if (songImgObserver) {
-        songImgObserver.disconnect();
-        songImgObserver = null;
-      }
-      observedSongImgEl = songImgEl;
-      songImgObserver = new MutationObserver(() => {
-        if (!isEnabled()) return;
-        const curVid = getCurrentMoviePlayerVideoId() || latestRequestedAtv;
-        if (!curVid || isManualVideoActiveFor(curVid)) return;
-        if (!atvToOmvMap.has(curVid) && !knownAtvSet.has(curVid)) return;
-        const src = songImgEl.getAttribute('src') || '';
-        const thumbs = videoThumbMap.get(curVid);
-        const hiResUrl =
-          thumbs?.[thumbs.length - 1]?.url || getPlayerResponseSquareThumb(curVid);
-        if (
-          hiResUrl &&
-          src !== hiResUrl &&
-          (!src || src.startsWith('data:') || src.includes('ytimg.com'))
-        ) {
-          songImgEl.setAttribute('src', hiResUrl);
-        }
-      });
-      songImgObserver.observe(songImgEl, {
-        attributes: true,
-        attributeFilter: ['src']
-      });
-    }
-  }
-
-  function bindReactiveCoverSync(): void {
-    attachPlayerDomGuard();
-    if (boundSyncVideoEl && boundSyncVideoEl.isConnected) return;
-    const videoEl = document.querySelector<HTMLVideoElement>('ytmusic-player video');
-    if (!videoEl) return;
-    boundSyncVideoEl = videoEl;
-    if (videoEl.dataset.ytmLiteSyncBound === '1') return;
-
-    videoEl.dataset.ytmLiteSyncBound = '1';
-    const onVideoActive = (): void => {
-      if (!isEnabled()) return;
-      attachPlayerDomGuard();
-      const curVid = getCurrentMoviePlayerVideoId();
-      if (!curVid) return;
-      if (atvToOmvMap.has(curVid) || knownAtvSet.has(curVid) || videoThumbMap.has(curVid)) {
-        syncDomCoverArt(curVid);
-        scheduleCoverSync(curVid, 180);
-      }
-    };
-    videoEl.addEventListener('loadedmetadata', onVideoActive);
-    videoEl.addEventListener('canplay', onVideoActive);
-    videoEl.addEventListener('durationchange', onVideoActive);
-    videoEl.addEventListener('play', onVideoActive);
-    videoEl.addEventListener('playing', onVideoActive);
   }
 
   function redirectPlayerToAtv({
@@ -915,27 +241,20 @@ import {
     expectedSeq?: number;
   }): void {
     if (!isEnabled() || !atvId) return;
-
-    if (expectedSeq && expectedSeq !== activeTrackSeq) {
-      return;
-    }
-    if (isManualVideoActiveFor(omvId, atvId)) {
-      return;
-    }
+    if (expectedSeq && expectedSeq !== activeTrackSeq) return;
+    if (isManualVideoActiveFor(omvId, atvId)) return;
 
     const moviePlayer = document.getElementById('movie_player') as YtmMoviePlayer | null;
-    const currentVideoId = getCurrentMoviePlayerVideoId();
+    const currentVideoId = domSync.getCurrentMoviePlayerVideoId();
 
     if (currentVideoId === atvId) {
-      syncDomCoverArt(atvId);
+      domSync.syncDomCoverArt(atvId);
       return;
     }
-
     if (wasRecentlyLoadedAsAtv(omvId, atvId)) {
-      syncDomCoverArt(atvId);
+      domSync.syncDomCoverArt(atvId);
       return;
     }
-
     if (!currentVideoId) {
       if (!omvId || omvId !== latestRequestedOmv) return;
     } else if (omvId && currentVideoId !== omvId) {
@@ -992,7 +311,7 @@ import {
           loadFn.call(moviePlayer, atvId);
         }
         emitSwapState(false, atvId);
-        scheduleCoverSync(atvId, 150);
+        domSync.scheduleCoverSync(atvId, 150);
       } catch {
         // Ignore
       }
@@ -1111,17 +430,111 @@ import {
     }
   }
 
+  async function resolvePreWaitPlayerSwap(
+    origVid: string,
+    knownMeta: YtmTrackMeta,
+    sourceUrl: string,
+    context: unknown,
+    signal: AbortSignal | undefined,
+    reqSeq: number
+  ): Promise<{ mappedAtv: string; preWaitTimedOut: boolean }> {
+    let mappedAtv = '';
+    let preWaitTimedOut = false;
+    pendingPlayerSwaps.add(origVid);
+    emitSwapState(true, origVid);
+    try {
+      const resolvePromise = resolveTrack(knownMeta, sourceUrl, context, {
+        signal: signal || null
+      });
+      const { timedOut } = await waitForResolve(resolvePromise, PLAYER_RESOLVE_TIMEOUT_MS);
+      mappedAtv = omvToAtvMap.get(origVid) || '';
+      if (timedOut && !mappedAtv && isCurrentTrack(reqSeq)) {
+        preWaitTimedOut = true;
+        void scheduleLateRedirect(resolvePromise, origVid, reqSeq);
+      }
+    } finally {
+      pendingPlayerSwaps.delete(origVid);
+      if (isCurrentTrack(reqSeq)) {
+        emitSwapState(false, mappedAtv || origVid);
+      }
+    }
+    return { mappedAtv, preWaitTimedOut };
+  }
+
+  async function resolveColdPlayerResponse(
+    playerData: YtmPlayerData | null | undefined,
+    origVid: string,
+    sourceUrl: string,
+    context: unknown,
+    signal: AbortSignal | undefined,
+    reqSeq: number
+  ): Promise<{ resolvedAtv: string; timedOut: boolean; isAtv: boolean; noAtv: boolean }> {
+    const parsedPlayerTrack = extractTrackFromPlayerData(playerData, origVid);
+    if (parsedPlayerTrack?.musicVideoType === 'MUSIC_VIDEO_TYPE_ATV') {
+      registerTracksMetadata([parsedPlayerTrack]);
+      if (isCurrentTrack(reqSeq)) {
+        latestRequestedAtv = origVid;
+        domSync.scheduleCoverSync(origVid, 120);
+      }
+      return { resolvedAtv: '', timedOut: false, isAtv: true, noAtv: false };
+    }
+    const knownMeta = knownOmvMeta.get(origVid);
+    const resolvedTrackInput =
+      knownMeta?.artistBrowseId && parsedPlayerTrack
+        ? {
+            ...parsedPlayerTrack,
+            artist: knownMeta.artist || parsedPlayerTrack.artist,
+            artistBrowseId: knownMeta.artistBrowseId,
+            lowConfidenceAuthor: false
+          }
+        : parsedPlayerTrack;
+    if (!isCurrentTrack(reqSeq)) {
+      return { resolvedAtv: '', timedOut: false, isAtv: false, noAtv: false };
+    }
+    if (!resolvedTrackInput || !canAttemptResolve(resolvedTrackInput)) {
+      return { resolvedAtv: '', timedOut: false, isAtv: false, noAtv: true };
+    }
+    const resolvePromise = resolveTrack(
+      resolvedTrackInput,
+      sourceUrl,
+      context,
+      { signal: signal || null }
+    );
+    const { timedOut } = await waitForResolve(
+      resolvePromise,
+      COLD_PLAYER_RESOLVE_TIMEOUT_MS
+    );
+    if (!isCurrentTrack(reqSeq)) {
+      return { resolvedAtv: '', timedOut: false, isAtv: false, noAtv: false };
+    }
+    const resolvedAtv = omvToAtvMap.get(origVid) || '';
+    if (!resolvedAtv && timedOut) {
+      void scheduleLateRedirect(resolvePromise, origVid, reqSeq);
+    }
+    return {
+      resolvedAtv,
+      timedOut,
+      isAtv: false,
+      noAtv: !resolvedAtv && !timedOut
+    };
+  }
+
   window.fetch = async function ytmLiteFetch(
     this: Window,
     input: RequestInfo | URL,
     init?: RequestInit
   ): Promise<Response> {
+    const url = getRequestUrl(input);
+    const isPlayerReq = url.includes('/youtubei/v1/player');
+
     if (!isEnabled()) {
+      if (isDisableStillWatchingEnabled() && isPlayerReq) {
+        const res = await originalFetch.call(this, input, init);
+        return stripYouThereFromPlayerResponse(res);
+      }
       return originalFetch.call(this, input, init);
     }
 
-    const url = getRequestUrl(input);
-    const isPlayerReq = url.includes('/youtubei/v1/player');
     const isNextReq =
       url.includes('/youtubei/v1/next') ||
       url.includes('/youtubei/v1/music/get_queue');
@@ -1159,7 +572,7 @@ import {
     let preWaitTimedOut = false;
 
     if (isPlayerReq && origPlayerVideoId) {
-      bindReactiveCoverSync();
+      domSync.bindReactiveCoverSync();
       const trackCtx = beginActiveTrack(origPlayerVideoId);
       playerReqSeq = trackCtx.seq;
       playerAbortSignal = trackCtx.signal;
@@ -1168,36 +581,34 @@ import {
         latestRequestedAtv = '';
         markPlayerRequest(origPlayerVideoId, '');
         emitSwapState(false, origPlayerVideoId);
-        return originalFetch.call(this, nextInput, nextInit);
+        const manualRes = await originalFetch.call(this, nextInput, nextInit);
+        return stripYouThereFromPlayerResponse(manualRes);
       }
 
-      let mappedAtv = omvToAtvMap.get(origPlayerVideoId);
+      let mappedAtv = omvToAtvMap.get(origPlayerVideoId) || '';
       const knownMeta = knownOmvMeta.get(origPlayerVideoId);
-      if (!mappedAtv && !noAtvSet.has(origPlayerVideoId) && knownMeta) {
-        pendingPlayerSwaps.add(origPlayerVideoId);
-        emitSwapState(true, origPlayerVideoId);
-        try {
-          const resolvePromise = resolveTrack(
-            knownMeta,
-            url,
-            reqBody?.context,
-            { signal: playerAbortSignal || null }
-          );
-          const { timedOut } = await waitForResolve(
-            resolvePromise,
-            PLAYER_RESOLVE_TIMEOUT_MS
-          );
-          mappedAtv = omvToAtvMap.get(origPlayerVideoId);
-          if (timedOut && !mappedAtv && isCurrentTrack(playerReqSeq)) {
-            preWaitTimedOut = true;
-            void scheduleLateRedirect(resolvePromise, origPlayerVideoId, playerReqSeq);
-          }
-        } finally {
-          pendingPlayerSwaps.delete(origPlayerVideoId);
-          if (isCurrentTrack(playerReqSeq)) {
-            emitSwapState(false, mappedAtv || origPlayerVideoId);
-          }
-        }
+      const knownUnresolvable = Boolean(
+        !mappedAtv &&
+          knownMeta &&
+          !knownAtvSet.has(origPlayerVideoId) &&
+          !canAttemptResolve(knownMeta)
+      );
+      if (
+        !mappedAtv &&
+        !noAtvSet.has(origPlayerVideoId) &&
+        knownMeta &&
+        canAttemptResolve(knownMeta)
+      ) {
+        const preWait = await resolvePreWaitPlayerSwap(
+          origPlayerVideoId,
+          knownMeta,
+          url,
+          reqBody?.context,
+          playerAbortSignal,
+          playerReqSeq
+        );
+        mappedAtv = preWait.mappedAtv;
+        preWaitTimedOut = preWait.preWaitTimedOut;
       }
 
       if (!isCurrentTrack(playerReqSeq)) {
@@ -1214,12 +625,14 @@ import {
         }
         markPlayerRequest(mappedAtv, origPlayerVideoId);
         emitSwapState(false, mappedAtv);
-        scheduleCoverSync(mappedAtv, 120);
-        scheduleQueuePrefetchForActiveTrack(origPlayerVideoId);
+        domSync.scheduleCoverSync(mappedAtv, 120);
+        prefetcher.scheduleQueuePrefetchForActiveTrack(origPlayerVideoId);
       } else {
         latestRequestedAtv = knownAtvSet.has(origPlayerVideoId) ? origPlayerVideoId : '';
         markPlayerRequest(origPlayerVideoId, '');
-        if (
+        if (knownUnresolvable) {
+          emitSwapState(false, origPlayerVideoId, false, true);
+        } else if (
           !preWaitTimedOut &&
           !noAtvSet.has(origPlayerVideoId) &&
           !knownAtvSet.has(origPlayerVideoId)
@@ -1267,6 +680,8 @@ import {
     }
 
     if (isPlayerReq) {
+      let coldIsAtv: boolean | undefined;
+      let coldNoAtv: boolean | undefined;
       try {
         if (
           playerRetryInput &&
@@ -1275,67 +690,37 @@ import {
           !omvToAtvMap.has(origPlayerVideoId)
         ) {
           const playerData = (await response.clone().json()) as YtmPlayerData;
-          const parsedPlayerTrack = extractTrackFromPlayerData(
+          const coldResult = await resolveColdPlayerResponse(
             playerData,
-            origPlayerVideoId
+            origPlayerVideoId,
+            url,
+            reqBody?.context,
+            playerAbortSignal,
+            playerReqSeq
           );
-          if (parsedPlayerTrack?.musicVideoType === 'MUSIC_VIDEO_TYPE_ATV') {
-            registerTracksMetadata([parsedPlayerTrack]);
-            if (isCurrentTrack(playerReqSeq)) {
-              latestRequestedAtv = origPlayerVideoId;
-              scheduleCoverSync(origPlayerVideoId, 120);
-            }
+          coldIsAtv = coldResult.isAtv;
+          coldNoAtv = coldResult.noAtv;
+          if (!isCurrentTrack(playerReqSeq)) {
+            return response;
           }
-          const knownMeta = knownOmvMeta.get(origPlayerVideoId);
-          const resolvedTrackInput =
-            knownMeta?.artistBrowseId && parsedPlayerTrack
-              ? {
-                  ...parsedPlayerTrack,
-                  artist: knownMeta.artist || parsedPlayerTrack.artist,
-                  artistBrowseId: knownMeta.artistBrowseId,
-                  lowConfidenceAuthor: false
-                }
-              : parsedPlayerTrack;
-          if (
-            isCurrentTrack(playerReqSeq) &&
-            resolvedTrackInput &&
-            isResolvableNonAtvType(
-              resolvedTrackInput.musicVideoType,
-              resolvedTrackInput
-            )
-          ) {
-            const resolvePromise = resolveTrack(
-              resolvedTrackInput,
-              url,
-              reqBody?.context,
-              { signal: playerAbortSignal || null }
+          if (coldResult.resolvedAtv && reqBody) {
+            const retryBody: YoutubeiRequestBody = {
+              ...reqBody,
+              videoId: coldResult.resolvedAtv
+            };
+            const replaced = replaceRequestBody(playerRetryInput, init, retryBody);
+            const atvResponse = await originalFetch.call(
+              this,
+              replaced.input,
+              replaced.init
             );
-            const { timedOut } = await waitForResolve(
-              resolvePromise,
-              COLD_PLAYER_RESOLVE_TIMEOUT_MS
-            );
-            if (!isCurrentTrack(playerReqSeq)) {
-              return response;
-            }
-            const resolvedAtv = omvToAtvMap.get(origPlayerVideoId);
-            if (resolvedAtv && reqBody) {
-              const retryBody: YoutubeiRequestBody = { ...reqBody, videoId: resolvedAtv };
-              const replaced = replaceRequestBody(playerRetryInput, init, retryBody);
-              const atvResponse = await originalFetch.call(
-                this,
-                replaced.input,
-                replaced.init
-              );
-              if (atvResponse.ok && isCurrentTrack(playerReqSeq)) {
-                latestRequestedAtv = resolvedAtv;
-                markPlayerRequest(resolvedAtv, origPlayerVideoId);
-                emitSwapState(false, resolvedAtv);
-                scheduleCoverSync(resolvedAtv, 120);
-                scheduleQueuePrefetchForActiveTrack(origPlayerVideoId);
-                return atvResponse;
-              }
-            } else if (timedOut) {
-              void scheduleLateRedirect(resolvePromise, origPlayerVideoId, playerReqSeq);
+            if (atvResponse.ok && isCurrentTrack(playerReqSeq)) {
+              latestRequestedAtv = coldResult.resolvedAtv;
+              markPlayerRequest(coldResult.resolvedAtv, origPlayerVideoId);
+              emitSwapState(false, coldResult.resolvedAtv, true, false);
+              domSync.scheduleCoverSync(coldResult.resolvedAtv, 120);
+              prefetcher.scheduleQueuePrefetchForActiveTrack(origPlayerVideoId);
+              return stripYouThereFromPlayerResponse(atvResponse);
             }
           }
         }
@@ -1345,13 +730,18 @@ import {
         if (origPlayerVideoId) {
           pendingPlayerSwaps.delete(origPlayerVideoId);
           if (isCurrentTrack(playerReqSeq)) {
-            emitSwapState(false, omvToAtvMap.get(origPlayerVideoId) || origPlayerVideoId);
-            scheduleQueuePrefetchForActiveTrack(origPlayerVideoId);
+            emitSwapState(
+              false,
+              omvToAtvMap.get(origPlayerVideoId) || origPlayerVideoId,
+              coldIsAtv,
+              coldNoAtv
+            );
+            prefetcher.scheduleQueuePrefetchForActiveTrack(origPlayerVideoId);
           }
         }
       }
 
-      return response;
+      return stripYouThereFromPlayerResponse(response);
     }
 
     try {
@@ -1373,7 +763,6 @@ import {
               url,
               reqBody?.context
             );
-            // Keep page browsing snappy: use VL immediately only if cached/fast, otherwise pair in background
             const vlWait = await waitForResolve(vlPromise, BROWSE_VL_WAIT_MS);
             if (!vlWait.timedOut) {
               pairAndRememberTracks(items, await vlPromise);
@@ -1381,6 +770,9 @@ import {
               void pairVlInBackground(vlPromise, items);
             }
           }
+        }
+        if (omvToAtvMap.size === 0 && videoThumbMap.size === 0) {
+          return response;
         }
       }
 
@@ -1390,7 +782,7 @@ import {
 
         const panelItems = extractPlaylistPanelItems(data);
         registerTracksMetadata(panelItems);
-        updateActiveQueue(panelItems, url, reqBody?.context);
+        prefetcher.updateActiveQueue(panelItems, url, reqBody?.context);
 
         const olakPlaylistId =
           (typeof reqBody?.playlistId === 'string' &&
@@ -1426,7 +818,7 @@ import {
           if (
             isCurrentTrack(nextReqSeq) &&
             !isManualVideoActiveFor(selectedItem.videoId) &&
-            isResolvableNonAtvType(selectedItem.musicVideoType, selectedItem) &&
+            canAttemptResolve(selectedItem) &&
             !omvToAtvMap.has(selectedItem.videoId) &&
             !noAtvSet.has(selectedItem.videoId)
           ) {
@@ -1443,7 +835,7 @@ import {
         }
 
         if (isCurrentTrack(nextReqSeq)) {
-          scheduleNextTrackPrefetch(
+          prefetcher.scheduleNextTrackPrefetch(
             panelItems,
             url,
             reqBody?.context,
@@ -1458,7 +850,7 @@ import {
         if (activeSwap) {
           const swap = activeSwap;
           if (wasRecentlyLoadedAsAtv(swap.omvId, swap.atvId)) {
-            scheduleCoverSync(swap.atvId, 120);
+            domSync.scheduleCoverSync(swap.atvId, 120);
           } else {
             setTimeout(
               () =>
@@ -1472,7 +864,7 @@ import {
         } else {
           const currentVid = new URLSearchParams(window.location.search).get('v');
           if (currentVid && videoThumbMap.has(currentVid)) {
-            scheduleCoverSync(currentVid, 120);
+            domSync.scheduleCoverSync(currentVid, 120);
           }
         }
       }
@@ -1572,7 +964,7 @@ import {
     }
 
     if (isPlayerReq && reqBody?.videoId) {
-      bindReactiveCoverSync();
+      domSync.bindReactiveCoverSync();
       const origVid = reqBody.videoId;
       const trackCtx = beginActiveTrack(origVid);
       const xhrReqSeq = trackCtx.seq;
@@ -1595,54 +987,49 @@ import {
         reqBody.videoId = mappedAtv;
         markPlayerRequest(mappedAtv, origVid);
         emitSwapState(false, mappedAtv);
-        scheduleCoverSync(mappedAtv, 120);
-        scheduleQueuePrefetchForActiveTrack(origVid);
+        domSync.scheduleCoverSync(mappedAtv, 120);
+        prefetcher.scheduleQueuePrefetchForActiveTrack(origVid);
         originalXhrSend.call(this, JSON.stringify(reqBody));
         return;
       }
 
       const knownMeta = knownOmvMeta.get(origVid);
-      if (!noAtvSet.has(origVid) && knownMeta) {
+      const knownUnresolvable = Boolean(
+        knownMeta && !knownAtvSet.has(origVid) && !canAttemptResolve(knownMeta)
+      );
+      if (!noAtvSet.has(origVid) && canAttemptResolve(knownMeta) && knownMeta) {
         const xhr = this;
         const seq = meta.seq;
-        pendingPlayerSwaps.add(origVid);
-        emitSwapState(true, origVid);
         (async () => {
           try {
-            const resolvePromise = resolveTrack(
-              knownMeta,
-              absUrl,
-              reqBody?.context,
-              { signal: xhrAbortSignal || null }
-            );
-            const { timedOut } = await waitForResolve(
-              resolvePromise,
-              PLAYER_RESOLVE_TIMEOUT_MS
-            );
+            const { mappedAtv: resolvedAtv, preWaitTimedOut } =
+              await resolvePreWaitPlayerSwap(
+                origVid,
+                knownMeta,
+                absUrl,
+                reqBody?.context,
+                xhrAbortSignal,
+                xhrReqSeq
+              );
             if (xhr.__ytmSeq !== seq || xhr.readyState !== XMLHttpRequest.OPENED) return;
-            const resolvedAtv = omvToAtvMap.get(origVid);
             if (resolvedAtv && reqBody && isCurrentTrack(xhrReqSeq)) {
               latestRequestedAtv = resolvedAtv;
               reqBody.videoId = resolvedAtv;
               markPlayerRequest(resolvedAtv, origVid);
-              scheduleCoverSync(resolvedAtv, 120);
+              domSync.scheduleCoverSync(resolvedAtv, 120);
+              prefetcher.scheduleQueuePrefetchForActiveTrack(origVid);
               originalXhrSend.call(xhr, JSON.stringify(reqBody));
             } else {
               markPlayerRequest(origVid, '');
               originalXhrSend.call(xhr, body);
-              if (timedOut && isCurrentTrack(xhrReqSeq)) {
-                void scheduleLateRedirect(resolvePromise, origVid, xhrReqSeq);
+              if (preWaitTimedOut && isCurrentTrack(xhrReqSeq)) {
+                // Late redirect already scheduled inside resolvePreWaitPlayerSwap
               }
             }
           } catch {
             if (xhr.__ytmSeq === seq && xhr.readyState === XMLHttpRequest.OPENED) {
               markPlayerRequest(origVid, '');
               originalXhrSend.call(xhr, body);
-            }
-          } finally {
-            pendingPlayerSwaps.delete(origVid);
-            if (isCurrentTrack(xhrReqSeq)) {
-              emitSwapState(false, omvToAtvMap.get(origVid) || origVid);
             }
           }
         })();
@@ -1652,15 +1039,21 @@ import {
       latestRequestedAtv = knownAtvSet.has(origVid) ? origVid : '';
       markPlayerRequest(origVid, '');
 
-      if (!noAtvSet.has(origVid) && !knownAtvSet.has(origVid)) {
+      if (knownUnresolvable) {
+        emitSwapState(false, origVid, false, true);
+      } else if (!noAtvSet.has(origVid) && !knownAtvSet.has(origVid)) {
         const xhr = this;
         let coldDone = false;
-        const finishColdSwap = (finalVid: string): void => {
+        const finishColdSwap = (
+          finalVid: string,
+          isAtv?: boolean,
+          noAtv?: boolean
+        ): void => {
           if (coldDone) return;
           coldDone = true;
           pendingPlayerSwaps.delete(origVid);
           if (isCurrentTrack(xhrReqSeq)) {
-            emitSwapState(false, finalVid || origVid);
+            emitSwapState(false, finalVid || origVid, isAtv, noAtv);
           }
         };
         pendingPlayerSwaps.add(origVid);
@@ -1673,6 +1066,8 @@ import {
             return;
           }
           let finalVid = origVid;
+          let coldIsAtv: boolean | undefined;
+          let coldNoAtv: boolean | undefined;
           try {
             const text =
               xhr.responseType === '' || xhr.responseType === 'text'
@@ -1685,52 +1080,33 @@ import {
                   ? JSON.parse(text)
                   : null
             ) as YtmPlayerData | null;
-            const parsedPlayerTrack = extractTrackFromPlayerData(playerData, origVid);
-            if (parsedPlayerTrack?.musicVideoType === 'MUSIC_VIDEO_TYPE_ATV') {
-              registerTracksMetadata([parsedPlayerTrack]);
-              if (isCurrentTrack(xhrReqSeq)) {
-                latestRequestedAtv = origVid;
-                scheduleCoverSync(origVid, 120);
-              }
+            const coldResult = await resolveColdPlayerResponse(
+              playerData,
+              origVid,
+              absUrl,
+              reqBody?.context,
+              xhrAbortSignal,
+              xhrReqSeq
+            );
+            coldIsAtv = coldResult.isAtv;
+            coldNoAtv = coldResult.noAtv;
+            if (coldResult.resolvedAtv && isCurrentTrack(xhrReqSeq)) {
+              finalVid = coldResult.resolvedAtv;
+              coldIsAtv = true;
+              coldNoAtv = false;
+              redirectPlayerToAtv({
+                omvId: origVid,
+                atvId: coldResult.resolvedAtv,
+                expectedSeq: xhrReqSeq
+              });
             }
-            const metaEntry = knownOmvMeta.get(origVid);
-            const resolvedTrackInput =
-              metaEntry?.artistBrowseId && parsedPlayerTrack
-                ? {
-                    ...parsedPlayerTrack,
-                    artist: metaEntry.artist || parsedPlayerTrack.artist,
-                    artistBrowseId: metaEntry.artistBrowseId,
-                    lowConfidenceAuthor: false
-                  }
-                : parsedPlayerTrack;
-            if (
-              isCurrentTrack(xhrReqSeq) &&
-              resolvedTrackInput &&
-              isResolvableNonAtvType(
-                resolvedTrackInput.musicVideoType,
-                resolvedTrackInput
-              )
-            ) {
-              const found = await resolveTrack(
-                resolvedTrackInput,
-                absUrl,
-                reqBody?.context,
-                { signal: xhrAbortSignal || null }
-              );
-              const resolvedAtv = found ? omvToAtvMap.get(origVid) : '';
-              if (resolvedAtv && isCurrentTrack(xhrReqSeq)) {
-                finalVid = resolvedAtv;
-                redirectPlayerToAtv({
-                  omvId: origVid,
-                  atvId: resolvedAtv,
-                  expectedSeq: xhrReqSeq
-                });
-              }
+            if (isCurrentTrack(xhrReqSeq)) {
+              prefetcher.scheduleQueuePrefetchForActiveTrack(origVid);
             }
-          } catch {
-            // Ignore parse errors
+          } catch (err) {
+            debugLog('inject', 'cold XHR /player parse error', origVid, err);
           } finally {
-            finishColdSwap(finalVid);
+            finishColdSwap(finalVid, coldIsAtv, coldNoAtv);
           }
         });
       } else {
@@ -1782,7 +1158,7 @@ import {
       const allItems = [...responsiveItems, ...panelItems];
       registerTracksMetadata(allItems);
       if (panelItems.length > 0) {
-        updateActiveQueue(
+        prefetcher.updateActiveQueue(
           panelItems,
           `${window.location.origin}/youtubei/v1/search?prettyPrint=false`
         );
@@ -1906,7 +1282,7 @@ import {
     window.addEventListener(
       'DOMContentLoaded',
       () => {
-        bindReactiveCoverSync();
+        domSync.bindReactiveCoverSync();
         try {
           const list = window.ytcfg?.get?.('YTMUSIC_INITIAL_DATA');
           if (Array.isArray(list)) processInitialDataList(list);
@@ -1917,123 +1293,21 @@ import {
       { once: true }
     );
     window.addEventListener('yt-navigate-finish', () => {
-      bindReactiveCoverSync();
+      domSync.bindReactiveCoverSync();
     });
   }
 
-  const TRACK_ROW_SELECTOR =
-    'ytmusic-responsive-list-item-renderer, ytmusic-two-row-item-renderer, ytmusic-player-queue-item';
-
-  function extractVideoIdFromRowElement(itemEl: Element): string {
-    if (typeof itemEl.querySelector === 'function') {
-      const link = itemEl.querySelector('a[href*="watch?v="]');
-      const href = link?.getAttribute?.('href') || '';
-      const linkMatch = href.match(/[?&]v=([A-Za-z0-9_-]{11})\b/);
-      if (linkMatch?.[1] && isSafeVideoId(linkMatch[1])) {
-        return linkMatch[1];
-      }
-
-      const thumbImg = itemEl.querySelector('img[src*="ytimg.com/vi/"]');
-      const thumbSrc = thumbImg?.getAttribute?.('src') || '';
-      const thumbMatch = thumbSrc.match(/\/vi\/([A-Za-z0-9_-]{11})\//);
-      if (thumbMatch?.[1] && isSafeVideoId(thumbMatch[1])) {
-        return thumbMatch[1];
-      }
-    }
-
-    try {
-      const polymerEl = itemEl as Element & {
-        data?: Record<string, unknown>;
-        __data?: { data?: Record<string, unknown> };
-      };
-      const dataObj = polymerEl.data || polymerEl.__data?.data;
-      if (dataObj && typeof dataObj === 'object') {
-        const directId =
-          (dataObj.videoId as string | undefined) ||
-          ((dataObj.playlistItemData as { videoId?: string } | undefined)?.videoId) ||
-          findFirstWatchEndpoint(dataObj)?.videoId ||
-          '';
-        if (isSafeVideoId(directId)) {
-          return directId;
-        }
-      }
-    } catch {
-      // Ignore Polymer data read errors
-    }
-
-    return '';
-  }
-
-  function triggerRowPrefetch(vid: string): void {
-    if (!isEnabled() || !vid || omvToAtvMap.has(vid) || noAtvSet.has(vid)) return;
-    if (typeof getBackoffRemainingMs === 'function' && getBackoffRemainingMs() > 0) return;
-    const meta = knownOmvMeta.get(vid);
-    if (!meta) return;
-    void resolveTrack(meta, `${window.location.origin}/youtubei/v1/search?prettyPrint=false`);
-  }
-
-  function installPointerPrefetch(): void {
-    if (pointerPrefetchBound || typeof document?.addEventListener !== 'function') return;
-    pointerPrefetchBound = true;
-
-    document.addEventListener(
-      'pointerover',
-      (event: Event) => {
-        if (!isEnabled()) return;
-        const target = event.target as Element | null;
-        if (!target || typeof target.closest !== 'function') return;
-        const itemEl = target.closest(TRACK_ROW_SELECTOR);
-        if (!itemEl) return;
-        const vid = extractVideoIdFromRowElement(itemEl);
-        if (!vid || vid === lastHoveredVideoId || omvToAtvMap.has(vid) || noAtvSet.has(vid)) {
-          return;
-        }
-        lastHoveredVideoId = vid;
-        if (hoverPrefetchTimer !== null) {
-          clearTimeout(hoverPrefetchTimer);
-        }
-        hoverPrefetchTimer = setTimeout(() => {
-          hoverPrefetchTimer = null;
-          triggerRowPrefetch(vid);
-        }, HOVER_PREFETCH_DELAY_MS);
-      },
-      true
-    );
-
-    document.addEventListener(
-      'pointerdown',
-      (event: Event) => {
-        if (!isEnabled()) return;
-        if (hoverPrefetchTimer !== null) {
-          clearTimeout(hoverPrefetchTimer);
-          hoverPrefetchTimer = null;
-        }
-        const target = event.target as Element | null;
-        if (!target || typeof target.closest !== 'function') return;
-        const itemEl = target.closest(TRACK_ROW_SELECTOR);
-        if (!itemEl) return;
-        const vid = extractVideoIdFromRowElement(itemEl);
-        if (vid) {
-          triggerRowPrefetch(vid);
-        }
-      },
-      true
-    );
-  }
-
   installInitialDataHook();
-  installPointerPrefetch();
+  prefetcher.installPointerPrefetch();
+  syncLactHeartbeat(isDisableStillWatchingEnabled());
 
   window.addEventListener('ytm-lite-settings', (event: Event) => {
     const customEvent = event as CustomEvent<Partial<YtmLiteSettings> | undefined>;
+    if (customEvent?.detail && typeof customEvent.detail.disableStillWatching === 'boolean') {
+      syncLactHeartbeat(customEvent.detail.disableStillWatching);
+    }
     if (customEvent?.detail && customEvent.detail.enabled === false) {
-      cancelNextPrefetch();
-      if (hoverPrefetchTimer !== null) {
-        clearTimeout(hoverPrefetchTimer);
-        hoverPrefetchTimer = null;
-      }
-      lastHoveredVideoId = '';
-      activeQueueItems = [];
+      prefetcher.reset();
       if (activePlayerAbortController) {
         try {
           activePlayerAbortController.abort();
@@ -2043,17 +1317,12 @@ import {
         activePlayerAbortController = null;
         activePlayerAbortVideoId = '';
       }
-      if (coverSyncTimer !== null) {
-        clearTimeout(coverSyncTimer);
-        coverSyncTimer = null;
-      }
       activeTrackSeq += 1;
       lastRedirectedOmv = '';
       latestRequestedOmv = '';
       latestRequestedAtv = '';
       manualVideoId = '';
-      clearForcedAtvPlayerMode(document.querySelector('ytmusic-player'));
-      syncDomPlayerBarByline(false);
+      domSync.reset();
     }
   });
 
@@ -2061,7 +1330,7 @@ import {
     const detail = (event as CustomEvent<{ videoId?: unknown } | undefined>)?.detail;
     manualVideoId = typeof detail?.videoId === 'string' ? detail.videoId : '';
     if (manualVideoId) {
-      clearForcedAtvPlayerMode(document.querySelector('ytmusic-player'));
+      clearForcedAtvAttribute(document.querySelector('ytmusic-player'));
     }
   });
 })();
