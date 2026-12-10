@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-10
+
+### Fixed
+
+- Prevented `popupObserver` in `src/content/content.ts` from falling back to observing the entire `document.body` when `disableStillWatching` is enabled before `ytmusic-popup-container` mounts.
+- Fixed cross-tab `chrome.storage.onChanged` cache merges in `src/content/content.ts` to prefer newer timestamps (and upgraded thumbnails on equal timestamps) instead of letting older local entries overwrite newer ones.
+- Normalized left typographic single quotes (`‘`) in `cleanSongTitle()` (`src/core/matcher.ts`) so single-quoted MV titles like `aespa 에스파 ‘Supernova’ MV` parse artist and title accurately.
+- Unified hi-res cover-art fallback in `src/content/dom-sync.ts` (`getBestHiResThumb()`) so `songImgObserver` prefers `googleusercontent.com` player-response art over cached `ytimg.com` frames.
+
+### Changed
+
+- Updated popup width in `public/popup/popup.css` (`min-width: 300px; width: 100%`) for better responsive sizing on Firefox Android.
+- Deduplicated popup toggle persistence handlers (`src/popup/popup.ts`), release zip packaging (`.github/workflows/release.yml` now uses `npm run zip` and `npm run zip:firefox`), normalized leftover indentation in `src/core/`, updated `CLAUDE.md`, and added regression tests.
+
 ## [1.2.0] - 2026-12-09
 
 ### Added

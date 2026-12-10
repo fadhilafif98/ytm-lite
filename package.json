@@ -1,6 +1,6 @@
 {
   "name": "ytm-lite",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Automatically play audio-only / album versions of songs instead of music videos on YouTube Music.",
   "license": "GPL-3.0",

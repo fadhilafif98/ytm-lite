@@ -209,56 +209,31 @@ import {
     }
   });
 
-  enabledToggle.addEventListener('change', async () => {
-    const prev = { ...currentSettings };
-    const next: YtmLiteSettings = {
-      enabled: enabledToggle.checked,
-      hideVideoFallback: fallbackToggle.checked,
-      disableStillWatching: stillWatchingToggle.checked
-    };
-    updateUI(next);
-    try {
-      await chrome.storage.sync.set({ enabled: next.enabled });
-    } catch (err) {
-      console.error('[YTM Lite] Failed to save enabled state:', err);
-      updateUI(prev);
-      showSaveError();
-    }
-  });
+  function bindSettingToggle(
+    toggleEl: HTMLInputElement,
+    key: keyof YtmLiteSettings
+  ): void {
+    toggleEl.addEventListener('change', async () => {
+      const prev = { ...currentSettings };
+      const next: YtmLiteSettings = {
+        enabled: enabledToggle.checked,
+        hideVideoFallback: fallbackToggle.checked,
+        disableStillWatching: stillWatchingToggle.checked
+      };
+      updateUI(next);
+      try {
+        await chrome.storage.sync.set({ [key]: next[key] });
+      } catch (err) {
+        console.error(`[YTM Lite] Failed to save ${key} state:`, err);
+        updateUI(prev);
+        showSaveError();
+      }
+    });
+  }
 
-  fallbackToggle.addEventListener('change', async () => {
-    const prev = { ...currentSettings };
-    const next: YtmLiteSettings = {
-      enabled: enabledToggle.checked,
-      hideVideoFallback: fallbackToggle.checked,
-      disableStillWatching: stillWatchingToggle.checked
-    };
-    updateUI(next);
-    try {
-      await chrome.storage.sync.set({ hideVideoFallback: next.hideVideoFallback });
-    } catch (err) {
-      console.error('[YTM Lite] Failed to save fallback state:', err);
-      updateUI(prev);
-      showSaveError();
-    }
-  });
-
-  stillWatchingToggle.addEventListener('change', async () => {
-    const prev = { ...currentSettings };
-    const next: YtmLiteSettings = {
-      enabled: enabledToggle.checked,
-      hideVideoFallback: fallbackToggle.checked,
-      disableStillWatching: stillWatchingToggle.checked
-    };
-    updateUI(next);
-    try {
-      await chrome.storage.sync.set({ disableStillWatching: next.disableStillWatching });
-    } catch (err) {
-      console.error('[YTM Lite] Failed to save still-watching state:', err);
-      updateUI(prev);
-      showSaveError();
-    }
-  });
+  bindSettingToggle(enabledToggle, 'enabled');
+  bindSettingToggle(fallbackToggle, 'hideVideoFallback');
+  bindSettingToggle(stillWatchingToggle, 'disableStillWatching');
 
   if (chrome?.storage?.onChanged) {
     chrome.storage.onChanged.addListener(async (changes, areaName) => {

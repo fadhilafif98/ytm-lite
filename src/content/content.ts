@@ -849,8 +849,18 @@ import {
       observedPopupContainerEl = null;
       return;
     }
-    const container = document.querySelector('ytmusic-popup-container') || document.body;
-    if (container && container !== observedPopupContainerEl) {
+    const container = document.querySelector('ytmusic-popup-container');
+    if (!container) {
+      if (popupObserver) {
+        popupObserver.disconnect();
+        popupObserver = null;
+      }
+      observedPopupContainerEl = null;
+      dismissStillWatchingPrompt();
+      ensureRootObserver();
+      return;
+    }
+    if (container !== observedPopupContainerEl) {
       if (popupObserver) {
         popupObserver.disconnect();
         popupObserver = null;
@@ -884,8 +894,8 @@ import {
     attachVideoListener();
     attachBarImgObserver();
     if (settings.disableStillWatching) {
-      const popupContainer = document.querySelector('ytmusic-popup-container') || document.body;
-      if (popupContainer !== observedPopupContainerEl) {
+      const popupContainer = document.querySelector('ytmusic-popup-container');
+      if (popupContainer && popupContainer !== observedPopupContainerEl) {
         syncStillWatchingObserver();
       }
     }
@@ -970,22 +980,22 @@ import {
         }
         window.dispatchEvent(new CustomEvent('ytm-lite-cache-clear'));
       } else {
-        const combined = Object.assign(Object.create(null), nextVal, persistentCache);
-        const merged = prunePersistentCache(combined);
+        const incomingMap = prunePersistentCache(nextVal);
+        const combined = Object.assign(Object.create(null), persistentCache) as PersistentCacheMap;
         const newlyAdded: HydrateCacheEntry[] = [];
-        for (const [o, rawV] of Object.entries(nextVal)) {
-          const v = rawV as Partial<PersistentCacheEntry> | null;
-          if (
-            isSafeVideoId(o) &&
-            !Object.hasOwn(persistentCache, o) &&
-            v &&
-            isSafeVideoId(v.a) &&
-            o !== v.a
-          ) {
-            newlyAdded.push({ o, a: v.a, u: sanitizeThumbUrl(v.u) });
+        for (const [o, incoming] of Object.entries(incomingMap)) {
+          const existing = Object.hasOwn(combined, o) ? combined[o] : null;
+          const shouldTake =
+            !existing ||
+            incoming.t > existing.t ||
+            (incoming.t === existing.t && Boolean(incoming.u) && !existing.u);
+          if (!shouldTake) continue;
+          if (!existing || existing.a !== incoming.a || existing.u !== incoming.u) {
+            combined[o] = incoming;
+            newlyAdded.push({ o, a: incoming.a, u: incoming.u });
           }
         }
-        persistentCache = merged;
+        persistentCache = prunePersistentCache(combined);
         rebuildAtvThumbCache();
         if (newlyAdded.length > 0) {
           window.dispatchEvent(

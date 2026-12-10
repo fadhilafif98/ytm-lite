@@ -186,6 +186,16 @@ export function createDomSync({
     return changed;
   }
 
+  function getBestHiResThumb(videoId: string): string {
+    const thumbs = videoThumbMap.get(videoId);
+    const rawCachedThumb = thumbs?.[thumbs.length - 1]?.url || '';
+    return (
+      (isGoogleThumbUrl(rawCachedThumb) ? rawCachedThumb : '') ||
+      getPlayerResponseSquareThumb(videoId) ||
+      rawCachedThumb
+    );
+  }
+
   function syncDomCoverArt(videoId: string): boolean {
     if (!isEnabled() || !videoId) return true;
     bindReactiveCoverSync();
@@ -193,12 +203,7 @@ export function createDomSync({
     if (curVidImmediate && curVidImmediate !== videoId) {
       return false;
     }
-    const thumbs = videoThumbMap.get(videoId);
-    const rawCachedThumb = thumbs?.[thumbs.length - 1]?.url || '';
-    const hiResUrl =
-      (isGoogleThumbUrl(rawCachedThumb) ? rawCachedThumb : '') ||
-      getPlayerResponseSquareThumb(videoId) ||
-      rawCachedThumb;
+    const hiResUrl = getBestHiResThumb(videoId);
 
     const apply = (): void => {
       if (!isEnabled()) return;
@@ -374,9 +379,7 @@ export function createDomSync({
         if (!curVid || isManualVideoActiveFor(curVid)) return;
         if (!atvToOmvMap.has(curVid) && !knownAtvSet.has(curVid)) return;
         const src = songImgEl.getAttribute('src') || '';
-        const thumbs = videoThumbMap.get(curVid);
-        const hiResUrl =
-          thumbs?.[thumbs.length - 1]?.url || getPlayerResponseSquareThumb(curVid);
+        const hiResUrl = getBestHiResThumb(curVid);
         if (
           hiResUrl &&
           src !== hiResUrl &&

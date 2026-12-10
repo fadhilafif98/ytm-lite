@@ -318,6 +318,10 @@ test('parseTitleParts handles Title - Artist and Title - Suffix without clobberi
   assert.equal(reversed.artistFromTitle, 'NIKI');
   assert.equal(reversed.titleWithoutArtist, 'Every Summertime');
 
+  const curlyQuoted = matcher.parseTitleParts('aespa 에스파 ‘Supernova’ MV', 'SMTOWN');
+  assert.equal(curlyQuoted.artistFromTitle, 'aespa 에스파');
+  assert.equal(curlyQuoted.titleWithoutArtist, 'Supernova');
+
   const remaster = matcher.parseTitleParts('Bohemian Rhapsody - Remastered 2011', 'Queen');
   assert.equal(remaster.artistFromTitle, '');
   assert.equal(remaster.titleWithoutArtist, 'Bohemian Rhapsody');

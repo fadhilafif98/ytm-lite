@@ -82,6 +82,7 @@ async function loadContentEnv({
       observers.push(this);
     }
     observe(target, opts) {
+      this.disconnected = false;
       this._target = target;
       this._opts = opts;
     }
@@ -364,12 +365,16 @@ test('content.js merges cross-tab storage.onChanged additions and broadcasts cac
   try {
     env.dispatched.length = 0;
 
-    // Simulate another tab writing an additional mapping
+    // Simulate another tab writing an additional mapping + newer upgraded thumb for existing key
     env.emitStorageChange(
       {
         ytmLiteCacheV3: {
           newValue: {
-            omv_tab1_01: { a: 'atv_tab1_01', u: '', t: now },
+            omv_tab1_01: {
+              a: 'atv_tab1_01',
+              u: 'https://lh3.googleusercontent.com/tab1_upgraded=w544-h544',
+              t: now + 1000
+            },
             omv_tab2_02: {
               a: 'atv_tab2_02',
               u: 'https://lh3.googleusercontent.com/tab2=w544-h544',
@@ -386,11 +391,33 @@ test('content.js merges cross-tab storage.onChanged additions and broadcasts cac
     assert.equal(hydrateEvents.length, 1);
     assert.deepEqual(toHostJson(hydrateEvents[0].detail.entries), [
       {
+        o: 'omv_tab1_01',
+        a: 'atv_tab1_01',
+        u: 'https://lh3.googleusercontent.com/tab1_upgraded=w544-h544'
+      },
+      {
         o: 'omv_tab2_02',
         a: 'atv_tab2_02',
         u: 'https://lh3.googleusercontent.com/tab2=w544-h544'
       }
     ]);
+
+    // Older incoming entry must not overwrite newer local entry
+    env.dispatched.length = 0;
+    env.emitStorageChange(
+      {
+        ytmLiteCacheV3: {
+          newValue: {
+            omv_tab1_01: { a: 'atv_stale_01', u: '', t: now - 5000 }
+          }
+        }
+      },
+      'local'
+    );
+    assert.equal(
+      env.dispatched.filter((e) => e.type === 'ytm-lite-cache-hydrate').length,
+      0
+    );
 
     // Simulate clearing cache from popup
     env.emitStorageChange({ ytmLiteCacheV3: { newValue: undefined } }, 'local');
@@ -914,6 +941,45 @@ test('content.js disconnects rootObserver once all targets connect and re-attach
     env.win.dispatchEvent({ type: 'yt-navigate-finish' });
     const reattachedRootObs = env.observers.find((o) => o._target === env.doc.body && !o.disconnected);
     assert.ok(reattachedRootObs, 'rootObserver should re-attach when a target disconnects');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('content.js does not attach popupObserver to document.body before ytmusic-popup-container mounts', async () => {
+  const toggleEl = makeElement('ytmusic-av-toggle');
+  const playerEl = makeElement('ytmusic-player');
+  const videoEl = makeElement('video');
+  const barImg = makeElement('img');
+  let popupContainer = null;
+
+  const selectors = {
+    'ytmusic-av-toggle': toggleEl,
+    'ytmusic-player': playerEl,
+    'ytmusic-player video': videoEl,
+    'ytmusic-player-bar img.image': barImg
+  };
+
+  const env = await loadContentEnv({
+    initialSync: { enabled: true, hideVideoFallback: true, disableStillWatching: true },
+    selectors
+  });
+
+  try {
+    const bodyObservers = env.observers.filter((o) => o._target === env.doc.body && !o.disconnected);
+    // Only rootObserver should be attached to document.body, never popupObserver
+    assert.equal(bodyObservers.length, 1);
+    assert.equal(bodyObservers[0]._opts?.attributes, undefined);
+
+    // Mount ytmusic-popup-container and trigger rootObserver mutation
+    popupContainer = makeElement('ytmusic-popup-container');
+    selectors['ytmusic-popup-container'] = popupContainer;
+    bodyObservers[0].trigger([]);
+    await new Promise((r) => setTimeout(r, 130));
+
+    const popupObs = env.observers.find((o) => o._target === popupContainer && !o.disconnected);
+    assert.ok(popupObs, 'popupObserver should attach once ytmusic-popup-container mounts');
+    assert.equal(bodyObservers[0].disconnected, true, 'rootObserver should disconnect once all targets connect');
   } finally {
     env.cleanup();
   }

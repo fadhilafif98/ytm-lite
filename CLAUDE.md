@@ -19,8 +19,8 @@ Load `dist/` (not the repository root) in `chrome://extensions` via **Load unpac
 - `public/popup/` — Extension popup (`popup.html`, `popup.css`)
 - `public/styles/content.css` — Square fallback layout injected on YouTube Music
 - `public/icons/` — Extension PNG icons (`16`, `48`, `128`) and `logo.svg`
-- `src/types.d.ts` — Shared ambient TypeScript types (`YtmTrackMeta`, `YtmLiteBoot`, `YtmLiteConstants`, `YtmLiteSettings`, `Window` / `XMLHttpRequest` augmentations)
-- `src/shared/constants.ts` — Single source of truth for storage keys, defaults, cache limits, video ID/thumbnail validators, and `localStorage.ytmLiteDebug` logger (`window.__ytmLiteConst`)
+- `src/types.d.ts` — Shared ambient TypeScript types (`YtmTrackMeta`, `YtmLiteSettings`, `Window` / `XMLHttpRequest` augmentations)
+- `src/shared/constants.ts` — Single source of truth for storage keys, defaults, cache limits, video ID/thumbnail validators, and `localStorage.ytmLiteDebug` logger
 - `src/core/matcher.ts` — Track/variant/artist/duration scoring, byline stat stripping, and InnerTube payload extraction
 - `src/core/cache.ts` — In-memory + `sessionStorage` mapping cache with cross-tab hydration
 - `src/core/resolver.ts` — 3-stage on-demand `ATV` resolver (songs-filtered search, unfiltered search, artist catalog `/browse`), HTTP 429/5xx backoff, and `VLOLAK5uy_` album pairing
@@ -57,7 +57,7 @@ Bump the key version suffix whenever changing a persisted schema, and clean up t
 - **Never hide ads or break `<video>` audio:** Both `content.ts` and `content.css` must leave `[is-advertisement-playing]` untouched. Hide `#song-video` via `opacity: 0; visibility: hidden` (not `display: none`) and overlay `#song-image` with `position: absolute; inset: 0; z-index: 0`.
 - **Respect manual Video selection:** `content.ts` tracks trusted user clicks on `ytmusic-av-toggle .video-button` (`manualVideoTrackKey`) for the current track only and resumes audio-only switching on the next track.
 - **Browser compatibility:** `public/manifest.json` targets Chrome `111+`. Do not use Chrome `123+`-only CSS such as `light-dark()` in `public/popup/popup.css`.
-- **Privacy consistency:** Toggle preferences (`enabled`, `hideVideoFallback`) use `chrome.storage.sync`; the 2,500-track mapping cache uses `chrome.storage.local`. Keep `PRIVACY.md` and `README.md` accurate when changing storage behavior.
+- **Privacy consistency:** Toggle preferences (`enabled`, `hideVideoFallback`, `disableStillWatching`) use `chrome.storage.sync`; the 2,500-track mapping cache uses `chrome.storage.local`. Keep `PRIVACY.md` and `README.md` accurate when changing storage behavior.
 
 ## Release Procedure
 
