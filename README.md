@@ -2,11 +2,11 @@
   <img src="assets/logo.png" alt="YTM Lite logo" width="108" height="108">
   <h1>YTM Lite</h1>
   <p><b>Pure album audio on YouTube Music — no music videos.</b></p>
-  <p>Automatically intercepts music videos before playback and switches to official audio-only album tracks<br>with high-resolution square cover art, zero video flash, and a local 30-day song cache.</p>
+  <p>Automatically switches music videos to official album audio<br>with square cover art, no video flash, and a local song cache.</p>
 
   <p>
     <a href="https://github.com/fadhilafif98/ytm-lite/releases/latest">
-      <img src="https://img.shields.io/badge/version-1.2.0-FF2E54?style=flat-square" alt="Version 1.2.0">
+      <img src="https://img.shields.io/badge/version-1.2.2-FF2E54?style=flat-square" alt="Version 1.2.2">
     </a>
     <img src="https://img.shields.io/badge/manifest-v3-1A1D27?style=flat-square&logo=googlechrome&logoColor=white" alt="Manifest V3">
     <img src="https://img.shields.io/badge/browsers-Chrome%20%7C%20Firefox%20%7C%20Edge%20%7C%20Brave-2A2E3B?style=flat-square" alt="Supported Browsers">
@@ -30,7 +30,7 @@
 > [!WARNING]
 > <details>
 >   <summary>YTM Lite is an unofficial browser extension that modifies YouTube Music's web playback requests.</summary>
->   <p>YTM Lite hooks YouTube Music's internal web APIs (<code>/youtubei/v1/player</code>, <code>/next</code>, <code>/browse</code>) to switch music videos to official album audio tracks. It does <strong>not</strong> block ads, bypass YouTube Music Premium, or circumvent regional restrictions. Because it relies on undocumented client-side endpoints, YouTube Music updates may occasionally affect track matching or playback behavior. Use at your own risk.</p>
+>   <p>YTM Lite adjusts how YouTube Music selects audio and video tracks in your browser. It does <strong>not</strong> block ads, bypass YouTube Music Premium, or circumvent regional restrictions. Because YouTube Music updates may occasionally affect track matching or playback behavior, use it at your own risk.</p>
 > </details>
 
 <p align="center">
@@ -39,18 +39,18 @@
 
 ## How it works
 
-YouTube Music frequently queues Official Music Videos (`OMV`) or user uploads (`UGC`) inside mixes, playlists, and search results — even when a clean official Audio Track Video (`ATV` / album version) exists. YTM Lite fixes this at the network layer before the video stream ever loads.
+YouTube Music often plays music videos or user uploads inside mixes, playlists, and search results — even when an official album audio version exists. YTM Lite switches to the album audio before playback starts.
 
-- **Pre-playback interception.** Hooks `/youtubei/v1/player`, `/next`, `/browse`, and initial hydration payloads (`YTMUSIC_INITIAL_DATA`) at `document_start` to swap known music video IDs to their official `ATV` audio counterparts seamlessly.
-- **3-stage smart resolver.** When an unmapped track plays, YTM Lite pairs official album playlists (`VLOLAK5uy_`), runs songs-filtered search, and falls back to the artist's official YouTube Music catalog — guarded by strict title, artist, duration, and variant matching (preserving remixes, live, acoustic, sped-up, and slowed versions).
-- **Local cache & graceful fallback.** Resolved mappings and `544×544` square album covers are cached locally for 30 days (up to 2,500 tracks) for instant swaps on revisit. If no album audio version exists, an optional square cover-art fallback hides the video player while keeping advertisements completely untouched.
+- **Instant switching.** Swaps known music videos to their official album audio before the video stream loads.
+- **Smart matching.** Finds the matching album track while keeping remixes, live, acoustic, instrumental, slowed, and sped-up versions intact.
+- **Local cache & fallback.** Saves matched songs and square album covers locally for 30 days for instant swaps. If no album audio exists, an optional fallback shows square cover art instead of the video while leaving ads untouched.
 
 ```
-Music Video (OMV / UGC)
-  ├── Local Cache Hit (30-day TTL) ──▶ Instant swap before /player loads
-  ├── Counterpart / Album VL Pairing ─▶ Zero extra search requests
-  ├── 3-Stage ATV Resolver ───────────▶ Official album audio + 1:1 cover art
-  └── No Official Audio Exists ───────▶ Optional square cover fallback (ads untouched)
+Music Video
+  ├── Saved in Local Cache ──▶ Instant swap before playback
+  ├── Album Pairing ─────────▶ Direct match with zero extra search
+  ├── Smart Track Matcher ───▶ Official album audio + square cover art
+  └── No Album Audio Exists ─▶ Optional square cover fallback (ads untouched)
 ```
 
 ## What you get
@@ -59,28 +59,37 @@ Music Video (OMV / UGC)
 
 | Feature | Behavior | Status |
 | --- | --- | :---: |
-| **Auto-switch to album audio** | Rewrites music videos (`OMV` / `UGC`) to official `ATV` album tracks on demand before playback | ● |
+| **Auto-switch to album audio** | Switches music videos to official album audio automatically before playback | ● |
 | **Variant protection** | Keeps remixes, live sessions, acoustic, instrumental, slowed, and sped-up tracks intact | ● |
-| **Square album art & clean metadata** | Replaces 16:9 video thumbnails with `544×544` album covers and strips view/like counts | ● |
-| **Hide video fallback** | Displays clean square cover art when no official audio version exists (never hides ads) | ○ |
-| **Disable "Still watching?"** | Dismisses idle playback prompts and refreshes activity timestamps automatically | ○ |
-| **Persistent local song cache** | Stores up to 2,500 mappings in `chrome.storage.local` with live quota bar & one-click clear | ● |
-| **Adaptive Light & Dark popup** | Follows system color scheme automatically with an instant header theme override | ● |
+| **Square album art & clean info** | Replaces wide video thumbnails with square album covers and hides view/like counts | ● |
+| **Hide video fallback** | Shows square cover art when no official audio version exists (never hides ads) | ○ |
+| **Disable "Still watching?"** | Dismisses idle playback prompts automatically so music keeps playing | ○ |
+| **Persistent local song cache** | Remembers up to 2,500 matched songs locally with a live size indicator and one-click clear | ● |
+| **Adaptive Light & Dark popup** | Follows your system theme automatically with a quick theme toggle in the header | ● |
 
 ## Install
 
-YTM Lite works on **Google Chrome (111+)**, **Firefox (140+)**, **Microsoft Edge**, **Brave**, **Arc**, **Vivaldi**, and other Chromium-based browsers.
+<div align="center">
+  <p>Supports <b>Google Chrome (111+)</b>, <b>Firefox (140+)</b>, <b>Edge</b>, <b>Brave</b>, <b>Arc</b>, and <b>Vivaldi</b>.</p>
+  <p>
+    <a href="https://github.com/fadhilafif98/ytm-lite/releases/latest">
+      <img src="https://img.shields.io/badge/Chrome_%2F_Chromium-ZIP-1A1D27?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Download Chrome / Chromium ZIP">
+    </a>&nbsp;
+    <a href="https://github.com/fadhilafif98/ytm-lite/releases/latest">
+      <img src="https://img.shields.io/badge/Firefox-ZIP-1A1D27?style=for-the-badge&logo=firefoxbrowser&logoColor=white" alt="Download Firefox ZIP">
+    </a>&nbsp;
+    <a href="https://github.com/fadhilafif98/ytm-lite/releases">
+      <img src="https://img.shields.io/badge/GitHub-Releases-1A1D27?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Releases">
+    </a>
+  </p>
+</div>
 
 ### Option 1: Download Release `.zip` (Recommended)
 
-1. Download the latest `ytm-lite-v*.zip` from [GitHub Releases](https://github.com/fadhilafif98/ytm-lite/releases/latest) and extract the folder.
-2. Open your browser's extensions page:
-   - Chrome: `chrome://extensions`
-   - Edge: `edge://extensions`
-   - Brave: `brave://extensions`
-3. Enable **Developer mode** (top-right toggle).
-4. Click **Load unpacked** and select the extracted `ytm-lite` folder.
-5. Open [YouTube Music](https://music.youtube.com) — audio-only mode is active immediately.
+1. Download the latest `ytm-lite-v*.zip` (Chrome/Chromium) or `ytm-lite-firefox-v*.zip` (Firefox) from [GitHub Releases](https://github.com/fadhilafif98/ytm-lite/releases/latest) and extract it.
+2. **Chrome / Edge / Brave:** Open `chrome://extensions` (`edge://extensions` or `brave://extensions`), enable **Developer mode**, click **Load unpacked**, and select the extracted folder.
+3. **Firefox:** Open `about:debugging`, select **This Firefox**, click **Load Temporary Add-on**, and select `manifest.json` inside the extracted folder.
+4. Open [YouTube Music](https://music.youtube.com) — audio-only mode is active immediately.
 
 ### Option 2: Build from Source
 
@@ -94,16 +103,16 @@ npm run build
 Then load the generated `dist/` folder via **Load unpacked** in `chrome://extensions` (or run `npm run build:firefox` and load `dist-firefox/manifest.json` in `about:debugging`).
 
 > [!NOTE]
-> The extension is written in strict TypeScript ES modules (`*.ts`) and bundled directly into `dist/` with `esbuild` (zero runtime dependencies).
+> Built with TypeScript and bundled into `dist/` with zero runtime dependencies.
 
 ## Privacy & Permissions
 
-YTM Lite runs **with zero tracking** inside your browser. There are no external developer servers, no analytics, and no telemetry; only your three toggle preferences sync via Chrome Sync (`chrome.storage.sync`), while your song mapping cache stays 100% local. Read the full disclosure in [PRIVACY.md](PRIVACY.md).
+YTM Lite runs **with zero tracking** inside your browser. There are no external developer servers, no analytics, and no telemetry; only your three toggle settings sync with your browser profile, while your song cache stays 100% local. Read the full disclosure in [PRIVACY.md](PRIVACY.md).
 
 | Permission / Scope | Why it is needed |
 | --- | --- |
-| `storage` | Syncs your three toggle preferences via `chrome.storage.sync` and stores resolved song mappings locally via `chrome.storage.local`. |
-| `https://music.youtube.com/*` | Injects the playback resolver and optional square cover-art stylesheet exclusively on YouTube Music. |
+| `storage` | Saves your toggle preferences and keeps your matched song cache locally on your device. |
+| `https://music.youtube.com/*` | Runs exclusively on YouTube Music to switch music videos to album audio and show square cover art. |
 
 ## Project Structure
 

@@ -715,11 +715,11 @@ import { createPrefetcher } from './prefetch';
               replaced.init
             );
             if (atvResponse.ok && isCurrentTrack(playerReqSeq)) {
+              coldIsAtv = true;
+              coldNoAtv = false;
               latestRequestedAtv = coldResult.resolvedAtv;
               markPlayerRequest(coldResult.resolvedAtv, origPlayerVideoId);
-              emitSwapState(false, coldResult.resolvedAtv, true, false);
               domSync.scheduleCoverSync(coldResult.resolvedAtv, 120);
-              prefetcher.scheduleQueuePrefetchForActiveTrack(origPlayerVideoId);
               return stripYouThereFromPlayerResponse(atvResponse);
             }
           }

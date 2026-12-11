@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.2] - 2026-12-11
+
+### Added
+
+- Added `CHROMEWEBSTORE.md` with Chrome Web Store listing metadata, permission justifications, privacy disclosures, and pre-publish checklist.
+- Added regression test in `tests/inject.test.js` verifying cold `/player` `fetch` swaps emit `isAtv: true` without being overwritten in `finally`.
+
+### Changed
+
+- Simplified `README.md` copy with lighter, non-technical wording while preserving the existing layout and sections, and added GitHub Releases download buttons in the Install section.
+
+### Fixed
+
+- Fixed cold `/player` `fetch` swap in `src/content/inject.ts` where the `finally` block overwrote `isAtv: true` back to `false` (and emitted a duplicate `ytm-lite-swap-state` event) after a successful OMV-to-ATV retry.
+- Fixed Chrome extension ZIP packaging in `scripts/build.mjs` (`npm run zip`) so `manifest.json` is placed at the archive root as required by the Chrome Web Store.
+
 ## [1.2.1] - 2026-12-10
 
 ### Fixed

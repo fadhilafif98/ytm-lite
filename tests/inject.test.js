@@ -1095,3 +1095,126 @@ test('inject.js emits noAtv: true on unresolvable cold /player track', async () 
   assert.equal(last.detail.videoId, 'vid_no_atv1');
   assert.equal(last.detail.noAtv, true);
 });
+
+test('inject.js emits isAtv: true (not clobbered to false) on resolved cold /player fetch', async () => {
+  const env = loadInjectEnv({
+    fetchImpl: async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.includes('/youtubei/v1/player')) {
+        const body = JSON.parse(init.body);
+        if (body.videoId === 'cold_omv_99') {
+          return new env.FakeResponse({
+            videoDetails: {
+              videoId: 'cold_omv_99',
+              title: 'Cold Track',
+              author: 'Cold Artist',
+              channelId: 'UCcoldartist01',
+              lengthSeconds: '200',
+              musicVideoType: 'MUSIC_VIDEO_TYPE_OMV'
+            }
+          });
+        }
+        return new env.FakeResponse({
+          videoDetails: {
+            videoId: body.videoId,
+            title: 'Cold Track',
+            author: 'Cold Artist',
+            lengthSeconds: '200',
+            musicVideoType: 'MUSIC_VIDEO_TYPE_ATV'
+          }
+        });
+      }
+      if (url.includes('/youtubei/v1/search')) {
+        return new env.FakeResponse({
+          contents: {
+            tabbedSearchResultsRenderer: {
+              tabs: [
+                {
+                  tabRenderer: {
+                    content: {
+                      sectionListRenderer: {
+                        contents: [
+                          {
+                            musicShelfRenderer: {
+                              contents: [
+                                {
+                                  musicResponsiveListItemRenderer: {
+                                    playlistItemData: { videoId: 'cold_atv_99' },
+                                    flexColumns: [
+                                      {
+                                        musicResponsiveListItemFlexColumnRenderer: {
+                                          text: {
+                                            runs: [
+                                              {
+                                                text: 'Cold Track',
+                                                navigationEndpoint: {
+                                                  watchEndpoint: {
+                                                    videoId: 'cold_atv_99',
+                                                    watchEndpointMusicSupportedConfigs: {
+                                                      watchEndpointMusicConfig: {
+                                                        musicVideoType: 'MUSIC_VIDEO_TYPE_ATV'
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        }
+                                      },
+                                      {
+                                        musicResponsiveListItemFlexColumnRenderer: {
+                                          text: {
+                                            runs: [
+                                              {
+                                                text: 'Cold Artist',
+                                                navigationEndpoint: {
+                                                  browseEndpoint: {
+                                                    browseId: 'UCcoldartist01',
+                                                    browseEndpointContextSupportedConfigs: {
+                                                      browseEndpointContextMusicConfig: {
+                                                        pageType: 'MUSIC_PAGE_TYPE_ARTIST'
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              },
+                                              { text: ' • 3:20' }
+                                            ]
+                                          }
+                                        }
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        });
+      }
+      return new env.FakeResponse({});
+    }
+  });
+
+  const res = await env.win.fetch('https://music.youtube.com/youtubei/v1/player', {
+    method: 'POST',
+    body: JSON.stringify({ videoId: 'cold_omv_99', context: {} })
+  });
+  const json = await res.json();
+  assert.equal(json.videoDetails.videoId, 'cold_atv_99');
+
+  const swaps = env.dispatched.filter((e) => e.type === 'ytm-lite-swap-state');
+  const last = swaps[swaps.length - 1];
+  assert.equal(last.detail.pending, false);
+  assert.equal(last.detail.videoId, 'cold_atv_99');
+  assert.equal(last.detail.isAtv, true);
+  assert.equal(last.detail.noAtv, false);
+});

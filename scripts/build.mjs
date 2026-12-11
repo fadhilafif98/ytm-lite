@@ -94,29 +94,12 @@ function packageZip() {
 
   fs.rmSync(zipPath, { force: true });
 
-  if (isFirefox) {
-    // Firefox AMO and about:debugging require manifest.json at the zip root
-    execFileSync('zip', ['-r', zipPath, '.'], {
-      cwd: distDir,
-      stdio: 'inherit'
-    });
-    console.log(`Created ${zipName}`);
-    return;
-  }
-
-  const stageRoot = fs.mkdtempSync(path.join(rootDir, '.zip-stage-'));
-  const stageDir = path.join(stageRoot, 'ytm-lite');
-
-  try {
-    fs.cpSync(distDir, stageDir, { recursive: true });
-    execFileSync('zip', ['-r', zipPath, 'ytm-lite'], {
-      cwd: stageRoot,
-      stdio: 'inherit'
-    });
-    console.log(`Created ${zipName}`);
-  } finally {
-    fs.rmSync(stageRoot, { recursive: true, force: true });
-  }
+  // Both Chrome Web Store and Firefox AMO require manifest.json at the zip root
+  execFileSync('zip', ['-r', zipPath, '.'], {
+    cwd: distDir,
+    stdio: 'inherit'
+  });
+  console.log(`Created ${zipName}`);
 }
 
 if (watchMode) {
