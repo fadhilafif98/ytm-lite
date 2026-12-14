@@ -172,6 +172,8 @@ import {
       updateUI(DEFAULTS);
       updateCacheUI(0, 0);
     } finally {
+      // Flush initial DOM/checked state while data-loading suppresses CSS transitions
+      void document.body.offsetHeight;
       delete document.body.dataset.loading;
     }
   }

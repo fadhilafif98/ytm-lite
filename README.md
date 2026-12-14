@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://github.com/fadhilafif98/ytm-lite/releases/latest">
-      <img src="https://img.shields.io/badge/version-1.2.2-FF2E54?style=flat-square" alt="Version 1.2.2">
+      <img src="https://img.shields.io/badge/version-1.2.3-FF2E54?style=flat-square" alt="Version 1.2.3">
     </a>
     <img src="https://img.shields.io/badge/manifest-v3-1A1D27?style=flat-square&logo=googlechrome&logoColor=white" alt="Manifest V3">
     <img src="https://img.shields.io/badge/browsers-Chrome%20%7C%20Firefox%20%7C%20Edge%20%7C%20Brave-2A2E3B?style=flat-square" alt="Supported Browsers">
@@ -65,7 +65,7 @@ Music Video
 | **Hide video fallback** | Shows square cover art when no official audio version exists (never hides ads) | ○ |
 | **Disable "Still watching?"** | Dismisses idle playback prompts automatically so music keeps playing | ○ |
 | **Persistent local song cache** | Remembers up to 2,500 matched songs locally with a live size indicator and one-click clear | ● |
-| **Adaptive Light & Dark popup** | Follows your system theme automatically with a quick theme toggle in the header | ● |
+| **Adaptive Material Design 3 popup** | Follows your system theme with Light/Dark Material You tonal colors and a quick theme toggle | ● |
 
 ## Install
 
@@ -126,7 +126,7 @@ ytm-lite/
 │   ├── icons/              # Extension SVG master & 16 / 48 / 128 px PNG icons
 │   ├── popup/
 │   │   ├── popup.html      # Extension popup layout
-│   │   └── popup.css       # Adaptive Light/Dark design tokens & component styles
+│   │   └── popup.css       # Material Design 3 tonal design tokens & component styles
 │   └── styles/
 │       └── content.css     # Audio-only 1:1 cover layout for fallback mode (preserves ads)
 ├── src/                    # Strict TypeScript source code compiled to dist/

@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.3] - 2026-12-14
+
+### Changed
+
+- Redesigned the extension popup UI in `public/popup/popup.css` to Material Design 3 with a crimson YouTube Music tonal palette (`--md-sys-color-*` light/dark tokens), segmented list cards, M3 switches with a symmetric `clip-path` checkmark, tonal status chip/buttons, and responsive `340px` framing.
+- Updated `README.md` and `CHROMEWEBSTORE.md` for `v1.2.3` and noted the Material Design 3 popup UI refresh.
+
+### Fixed
+
+- Fixed a popup open visual glitch by setting explicit `width: 340px; max-width: 100%; overflow-x: hidden` on `html` in `public/popup/popup.css`, suppressing CSS transitions while `body[data-loading="true"]` is active, and flushing layout in `src/popup/popup.ts` before revealing `.popup-shell`.
+
 ## [1.2.2] - 2026-12-11
 
 ### Added
@@ -98,6 +109,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional *Hide video fallback* mode displaying square cover art when no official audio track exists (preserves ads and respects manual Video toggle clicks).
 - Adaptive Light/Dark popup UI with feature toggles, cache usage indicator, and one-click cache clear.
 
+[1.2.3]: https://github.com/fadhilafif98/ytm-lite/compare/v1.2.2...v1.2.3
+[1.2.2]: https://github.com/fadhilafif98/ytm-lite/compare/v1.2.1...v1.2.2
+[1.2.1]: https://github.com/fadhilafif98/ytm-lite/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/fadhilafif98/ytm-lite/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/fadhilafif98/ytm-lite/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/fadhilafif98/ytm-lite/compare/v1.0.0...v1.1.0

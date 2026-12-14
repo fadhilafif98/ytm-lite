@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — YTM Lite — Don't Play Music Videos
 
-> Last Updated: 2026-12-11
+> Last Updated: 2026-12-14
 
 ## Store Listing
 
@@ -46,14 +46,14 @@ English
 | Asset | Dimensions | Status | Filename |
 |-------|-----------|--------|----------|
 | Store Icon [REQUIRED] | 128×128 PNG | ✅ Ready | `public/icons/icon-128.png` |
-| Screenshot 1 [REQUIRED] | 1280×800 or 640×400 | 🟡 Needs resize/check | `assets/preview.png` |
+| Screenshot 1 [REQUIRED] | 1280×800 or 640×400 | 🟡 Needs refresh (M3 popup UI) & resize/check | `assets/preview.png` |
 | Screenshot 2 [RECOMMENDED] | 1280×800 or 640×400 | ⬜ Not created | |
 | Screenshot 3 [RECOMMENDED] | 1280×800 or 640×400 | ⬜ Not created | |
 | Small Promo Tile [RECOMMENDED] | 440×280 | ⬜ Not created | |
 | Marquee Promo Tile | 1400×560 | ⬜ Not created | |
 
 ### Screenshot Notes
-- Screenshot 1: Show YouTube Music player playing an official album audio track with square cover art and the YTM Lite popup open.
+- Screenshot 1: Show YouTube Music player playing an official album audio track with square cover art and the updated Material Design 3 YTM Lite popup open (retake `assets/preview.png` to reflect the M3 popup UI).
 - Verify `assets/preview.png` is exactly `1280×800` or `640×400` before uploading.
 
 ## Permissions Justification
@@ -105,7 +105,8 @@ https://github.com/fadhilafif98/ytm-lite
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.2.2 | 2026-12-11 | Fix cold `/player` `isAtv` state overwrite, fix Chrome Web Store ZIP root packaging, add `CHROMEWEBSTORE.md`, and refine `README.md` | Draft |
+| 1.2.3 | 2026-12-14 | Redesign popup UI to Material Design 3 and fix popup open transition/sizing glitch | Draft |
+| 1.2.2 | 2026-12-11 | Fix cold `/player` `isAtv` state overwrite, fix Chrome Web Store ZIP root packaging, add `CHROMEWEBSTORE.md`, and refine `README.md` | Released |
 | 1.2.1 | 2026-12-10 | Bug fixes for popup observer scoping, cross-tab cache merge, title quote parsing, hi-res cover fallback, and responsive popup width | Draft |
 
 ## Review Notes
